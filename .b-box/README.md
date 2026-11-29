@@ -1,6 +1,6 @@
 # B-box core
 
-This branch is the [B-box](https://github.com/giturass/B-box) core: SagerNet/sing-box `v1.15.0-alpha.14` (`126ce6c21ddf10769fe793458d34ae3add575872`) with B-box's patches and libbox bindings committed in place. B-box consumes it as the `core` git submodule; [libbox.md](https://github.com/giturass/B-box/blob/newui/libbox.md) documents every difference and its tests.
+This branch is the [B-box](https://github.com/giturass/B-box) core: SagerNet/sing-box `v1.15.0-alpha.15` (`64417bc8e802367a2fb25edaddf6dee06bbed29c`) with B-box's patches and libbox bindings committed in place. B-box consumes it as the `core` git submodule; [libbox.md](https://github.com/giturass/B-box/blob/newui/libbox.md) documents every difference and its tests.
 
 | Path | Content |
 | --- | --- |
