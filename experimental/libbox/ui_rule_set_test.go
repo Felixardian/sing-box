@@ -40,7 +40,7 @@ func TestUIRuleSetUpdateUsesLiveRulesAndRetainsValidContentOnFailure(t *testing.
 	}))
 	defer origin.Close()
 	server := uiProcessingTaskTestServer(t)
-	profile := fmt.Sprintf(`{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rule_set":[{"type":"remote","tag":"remote","format":"source","url":%q,"update_interval":"24h"},{"type":"inline","tag":"inline","rules":[]}],"rules":[{"rule_set":"remote","outbound":"direct"}]}}`, origin.URL)
+	profile := fmt.Sprintf(`{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rule_set":[{"type":"remote","tag":"remote","format":"source","url":%q,"update_interval":"24h"},{"type":"inline","tag":"inline","rules":[{"domain":["inline.test"]}]}],"rules":[{"rule_set":"remote","outbound":"direct"}]}}`, origin.URL)
 	if err := server.StartOrReloadService(profile, &OverrideOptions{}); err != nil {
 		t.Fatal(err)
 	}
