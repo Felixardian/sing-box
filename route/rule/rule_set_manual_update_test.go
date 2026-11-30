@@ -60,10 +60,14 @@ func TestBboxRuleSetManualAndAutomaticUpdatesSerializeAndQueuedCancellationDoesN
 		t.Fatal("a canceled queued request was not rejected", err)
 	}
 	automatic := make(chan struct{})
-	go func() { s.updateOnce(); close(automatic) }()
+	automaticStarted := make(chan struct{})
+	go func() { close(automaticStarted); s.updateOnce(); close(automatic) }()
+	<-automaticStarted
 	// The second update cannot enter HTTP while the first holds the fetch gate.
-	if count.Load() != 1 {
+	select {
+	case <-entered:
 		t.Fatal("concurrent updates reached the same HTTP client")
+	case <-time.After(100 * time.Millisecond):
 	}
 	unblock()
 	select {

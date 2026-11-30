@@ -133,3 +133,56 @@ func TestUIRuleSetUpdateCancellationAndServiceTeardownJoinWorkers(t *testing.T) 
 		t.Fatal("a service writer did not reject stale update admission", err)
 	}
 }
+
+func TestUIRuleSetUpdateServiceReloadCancelsTheRunningDownload(t *testing.T) {
+	var updating atomic.Bool
+	entered, canceled := make(chan struct{}), make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !updating.Load() {
+			fmt.Fprint(w, `{"version":4,"rules":[{"domain":["old.test"]}]}`)
+			return
+		}
+		close(entered)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer origin.Close()
+	server := uiProcessingTaskTestServer(t)
+	profile := fmt.Sprintf(`{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rule_set":[{"type":"remote","tag":"remote","format":"source","url":%q,"update_interval":"24h"}],"rules":[{"rule_set":"remote","outbound":"direct"}]}}`, origin.URL)
+	if err := server.StartOrReloadService(profile, &OverrideOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	updating.Store(true)
+	task, err := server.NewUIRuleSetUpdateTask("remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer task.Close()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("manual download never started")
+	}
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- server.StartOrReloadService(`{}`, &OverrideOptions{}) }()
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("service reload failed to cancel and join its download")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("service reload left the old HTTP request running")
+	}
+	task.Join()
+	if err := task.Run(); !errors.Is(err, context.Canceled) {
+		t.Fatal("a reloaded download reported success", err)
+	}
+	if _, found := server.Instance().Box().Router().RuleSet("remote"); found {
+		t.Fatal("the new instance retained an old rule set")
+	}
+}
