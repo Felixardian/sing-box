@@ -51,6 +51,8 @@ type RemoteRuleSet struct {
 	access         sync.Mutex
 	callbacks      list.List[adapter.RuleSetUpdateCallback]
 	refs           atomic.Int32
+	fetchInit      sync.Once
+	fetchGate      chan struct{}
 }
 
 func NewRemoteRuleSet(ctx context.Context, logger logger.ContextLogger, tag string, options option.RuleSet) (*RemoteRuleSet, error) {
@@ -175,6 +177,15 @@ func (s *RemoteRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSet
 }
 
 func (s *RemoteRuleSet) loadBytes(content []byte) error {
+	parsed, err := s.parseBytes(content)
+	if err != nil {
+		return err
+	}
+	s.publishContent(parsed)
+	return nil
+}
+
+func (s *RemoteRuleSet) parseBytes(content []byte) (*ruleSetContent, error) {
 	var (
 		ruleSet option.PlainRuleSetCompat
 		err     error
@@ -183,56 +194,99 @@ func (s *RemoteRuleSet) loadBytes(content []byte) error {
 	case C.RuleSetFormatSource:
 		ruleSet, err = json.UnmarshalExtended[option.PlainRuleSetCompat](content)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	case C.RuleSetFormatBinary:
 		ruleSet, err = srs.Read(bytes.NewReader(content), false)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	default:
-		return E.New("unknown rule-set format: ", s.options.Format)
+		return nil, E.New("unknown rule-set format: ", s.options.Format)
 	}
 	ruleSet, err = mmapRuleSet(s.ctx, s.logger, s.tag, ruleSet)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	plainRuleSet, err := ruleSet.Upgrade()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rules := make([]adapter.HeadlessRule, len(plainRuleSet.Rules))
 	for i, ruleOptions := range plainRuleSet.Rules {
 		rules[i], err = NewHeadlessRule(s.ctx, ruleOptions)
 		if err != nil {
-			return E.Cause(err, "parse rule_set.rules.[", i, "]")
+			return nil, E.Cause(err, "parse rule_set.rules.[", i, "]")
 		}
 	}
 	metadata := buildRuleSetMetadata(plainRuleSet.Rules)
 	err = validateRuleSetMetadataUpdate(s.ctx, s.tag, metadata)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
+	return &ruleSetContent{rules: rules, metadata: metadata}, nil
+}
+
+func (s *RemoteRuleSet) publishContent(content *ruleSetContent) {
+	s.content.Store(content)
 	s.access.Lock()
 	callbacks := s.callbacks.Array()
 	s.access.Unlock()
 	for _, callback := range callbacks {
 		callback(s)
 	}
-	return nil
 }
 
 func (s *RemoteRuleSet) updateOnce() {
-	err := s.fetch(s.ctx, false)
+	err := s.Update(s.ctx)
 	if err != nil {
 		s.logger.Error("fetch rule-set ", s.tag, ": ", err)
-	} else {
-		s.Cleanup()
 	}
 }
 
+// Update uses the running rule set's transport, validation, cache and callbacks.
+// Both caller cancellation and service shutdown end a manual update.
+func (s *RemoteRuleSet) Update(parent context.Context) error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	stop := context.AfterFunc(parent, cancel)
+	defer stop()
+	defer cancel()
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	return s.fetch(ctx, false)
+}
+
+func (s *RemoteRuleSet) acquireFetch(ctx context.Context) error {
+	s.fetchInit.Do(func() { s.fetchGate = make(chan struct{}, 1) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.fetchGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-s.fetchGate
+			return err
+		}
+		return nil
+	}
+}
+
+func (s *RemoteRuleSet) nextUpdate() time.Time {
+	if err := s.acquireFetch(s.ctx); err != nil {
+		return time.Now().Add(s.updateInterval)
+	}
+	defer func() { <-s.fetchGate }()
+	return s.lastUpdated.Add(s.updateInterval)
+}
+
 func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+	if err := s.acquireFetch(ctx); err != nil {
+		return err
+	}
+	defer func() { <-s.fetchGate }()
 	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
 	request, err := http.NewRequest("GET", s.url, nil)
 	if err != nil {
@@ -252,19 +306,23 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotModified:
-		s.lastUpdated = time.Now()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		updated := time.Now()
 		if s.cacheFile != nil {
 			savedRuleSet := s.cacheFile.LoadRuleSet(s.tag)
 			if savedRuleSet != nil {
-				savedRuleSet.LastUpdated = s.lastUpdated
+				savedRuleSet.LastUpdated = updated
 				savedRuleSet.URLHash = s.urlHash[:]
 				err = s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
 				if err != nil {
 					s.logger.Error("save rule-set updated time: ", err)
-					return nil
+					return err
 				}
 			}
 		}
+		s.lastUpdated = updated
 		s.logger.Info("update rule-set ", s.tag, ": not modified")
 		return nil
 	default:
@@ -274,25 +332,33 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
 	if err != nil {
 		return err
 	}
-	err = s.loadBytes(content)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	parsed, err := s.parseBytes(content)
 	if err != nil {
 		return err
 	}
-	eTagHeader := response.Header.Get("Etag")
-	if eTagHeader != "" {
-		s.lastEtag = eTagHeader
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	s.lastUpdated = time.Now()
+	etag, updated := response.Header.Get("Etag"), time.Now()
 	if s.cacheFile != nil {
 		err = s.cacheFile.SaveRuleSet(s.tag, &adapter.SavedBinary{
-			LastUpdated: s.lastUpdated,
+			LastUpdated: updated,
 			Content:     content,
-			LastEtag:    s.lastEtag,
+			LastEtag:    etag,
 			URLHash:     s.urlHash[:],
 		})
 		if err != nil {
 			s.logger.Error("save rule-set cache: ", err)
+			return err
 		}
+	}
+	s.lastEtag, s.lastUpdated = etag, updated
+	s.publishContent(parsed)
+	if !isStart {
+		s.Cleanup()
 	}
 	s.logger.Info("updated rule-set ", s.tag)
 	return nil
@@ -323,8 +389,11 @@ func (s *RemoteRuleSet) resolveTransport() (adapter.HTTPTransport, error) {
 }
 
 func (s *RemoteRuleSet) Close() error {
-	s.content.Store(&ruleSetContent{})
 	s.cancel()
+	s.fetchInit.Do(func() { s.fetchGate = make(chan struct{}, 1) })
+	s.fetchGate <- struct{}{}
+	s.content.Store(&ruleSetContent{})
+	<-s.fetchGate
 	return nil
 }
 
