@@ -263,7 +263,7 @@ func uiNodeAppendGroups(root *uiNodeObject, tags []string, defaultProfile bool) 
 		if defaultProfile && group.text("tag") == "auto" && group.text("type") == C.TypeURLTest {
 			ctx := baseContext(nil)
 			direct := make(map[string]bool)
-			hasProxy := false
+			hasProxy := len(group.list("use")) > 0
 			for _, member := range members {
 				tag, isText := member.(string)
 				if !isText {

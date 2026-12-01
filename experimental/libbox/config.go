@@ -62,6 +62,8 @@ func CheckConfig(configContent string) error {
 	ctx := baseContext(nil)
 	configContent, err := effectiveModuleConfig(ctx, configContent)
 	if err != nil { return err }
+	configContent, err = expandUIProviders(ctx, configContent)
+	if err != nil { return err }
 	options, err := parseConfig(ctx, configContent)
 	if err != nil {
 		return err

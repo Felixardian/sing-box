@@ -24,6 +24,7 @@ type _Options struct {
 	NetworkNamespaces    []NetworkNamespace    `json:"network_namespaces,omitempty"`
 	Endpoints            []Endpoint            `json:"endpoints,omitempty"`
 	Inbounds             []Inbound             `json:"inbounds,omitempty"`
+	Providers            []Provider            `json:"providers,omitempty"`
 	Outbounds            []Outbound            `json:"outbounds,omitempty"`
 	Route                *RouteOptions         `json:"route,omitempty"`
 	Services             []Service             `json:"services,omitempty"`

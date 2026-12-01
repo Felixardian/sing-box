@@ -548,6 +548,8 @@ func uiNodeReferences(root *uiNodeObject) []uiNodeReference {
 	var references []uiNodeReference
 	for _, key := range root.keys {
 		switch key {
+		case "providers":
+			continue // Cache references belong to the provider namespace.
 		case "inbounds":
 			for index, item := range root.list(key) {
 				inbound, _ := item.(*uiNodeObject)
@@ -782,7 +784,7 @@ func RemoveUIConfigNodes(config, tags string, defaultProfile bool) (*StringBox, 
 			name, isText := member.(string)
 			return isText && removed[name]
 		})
-		if len(members) == 0 && len(list) > 0 {
+		if len(members) == 0 && len(list) > 0 && len(group.list("use")) == 0 {
 			if defaultProfile && group.text("tag") == "auto" && group.text("type") == C.TypeURLTest && fallback != "" {
 				members = []any{fallback}
 			} else {
