@@ -355,3 +355,56 @@ func TestUINativeModuleScriptOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestUINativeModuleDescriptionsSerializeZeroTaskIndex(t *testing.T) {
+	source := nativeModuleTestSource(t, "zero", moduleObject{"scripts": moduleObject{
+		"cron":    []any{moduleObject{"name": "cron", "cron": "* * * * *", "source": "$done();"}},
+		"event":   []any{moduleObject{"name": "event", "event": "engine-started", "source": "$done();"}},
+		"generic": []any{moduleObject{"name": "generic", "source": "$done();"}},
+	}})
+	profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"modules": []option.ModuleOptions{source}}})
+	for name, describe := range map[string]func() (string, error){
+		"standalone": func() (string, error) { return DescribeModule(nativeModuleTestJSON(t, source)) },
+		"profile":    func() (string, error) { return DescribeProfileModule(profile, source.ID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, err := describe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var description struct {
+				Lines map[string][]map[string]json.RawMessage `json:"lines"`
+			}
+			if err := json.Unmarshal([]byte(text), &description); err != nil {
+				t.Fatal(err)
+			}
+			lines := description.Lines["script"]
+			if len(lines) != 3 {
+				t.Fatal(text)
+			}
+			for _, line := range lines {
+				index, exists := line["index"]
+				if !exists || string(index) != "0" {
+					t.Fatalf("zero task index absent or changed for %s: %s", line["kind"], text)
+				}
+			}
+		})
+	}
+}
+
+func TestUINativeModuleRetainsJSONDecoderDepthValidation(t *testing.T) {
+	data := []byte(strings.Repeat("[", 10001) + "0" + strings.Repeat("]", 10001))
+	var raw json.RawMessage
+	standardError := json.Unmarshal(data, &raw)
+	if standardError == nil {
+		t.Fatal("regression input did not exceed the native JSON decoder depth")
+	}
+	_, err := decodeModuleJSON(data)
+	if err == nil || err.Error() != standardError.Error() {
+		t.Fatalf("module decoding did not retain the native JSON syntax error: %v; expected %v", err, standardError)
+	}
+	parsed := readModule(option.ModuleOptions{Content: string(data)})
+	if parsed.Error == "" || len(parsed.Lines) != 0 || len(parsed.values) != 0 {
+		t.Fatal("over-depth module content admitted", parsed)
+	}
+}

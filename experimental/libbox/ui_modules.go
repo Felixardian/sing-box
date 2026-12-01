@@ -25,7 +25,7 @@ type moduleLine struct {
 	Text     string `json:"text"`
 	Issue    string `json:"issue,omitempty"`
 	Kind     string `json:"kind,omitempty"`
-	Index    int    `json:"index,omitempty"`
+	Index    int    `json:"index"`
 	Disabled bool   `json:"disabled,omitempty"`
 }
 
@@ -50,6 +50,15 @@ const moduleFormatError = "B-box modules must be JSON documents with format b-bo
 func decodeModuleJSON(data []byte) (any, error) {
 	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("module JSON must be UTF-8")
+	}
+	// Token walks delimiters without the standard scanner's nesting check.
+	// Validate the full document first to retain encoding/json syntax bounds.
+	if !json.Valid(data) {
+		var raw json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("invalid module JSON")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
