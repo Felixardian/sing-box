@@ -3,8 +3,6 @@ package libbox
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -14,101 +12,88 @@ type modulePanel struct {
 	Title          string `json:"title,omitempty"`
 	Content        string `json:"content,omitempty"`
 	Style          string `json:"style,omitempty"`
-	Icon           string `json:"icon,omitempty"`
-	IconColor      string `json:"icon-color,omitempty"`
 	Script         string `json:"script,omitempty"`
 	Index          int    `json:"index"`
+	Disabled       bool   `json:"disabled,omitempty"`
 	UpdateInterval int32  `json:"updateInterval,omitempty"`
-	line           moduleLine
 }
 
-var panelColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
-
-func parseModulePanel(text string) (modulePanel, error) {
-	name, options, found := strings.Cut(text, "=")
-	panel := modulePanel{Name: strings.TrimSpace(name), Index: -1, line: moduleLine{Text: text}}
-	fields, valid := moduleFields(options, false)
-	if !found || !valid || panel.Name == "" {
-		return panel, fmt.Errorf("invalid panel declaration")
+func (description *moduleDescription) readPanels(moduleID string, document moduleObject) error {
+	value, exists := document["panels"]
+	if !exists {
+		return nil
 	}
-	for _, field := range fields {
-		key, value, found := strings.Cut(field, "=")
-		if !found {
-			return panel, fmt.Errorf("invalid panel field: %s", field)
-		}
-		value = moduleUnquote(strings.TrimSpace(value))
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "title":
-			panel.Title = value
-		case "content":
-			panel.Content = strings.ReplaceAll(value, `\n`, "\n")
-		case "style":
-			if value != "good" && value != "info" && value != "alert" && value != "error" {
-				return panel, fmt.Errorf("invalid panel style: %s", value)
-			}
-			panel.Style = value
-		case "icon":
-			panel.Icon = value
-		case "icon-color":
-			if !panelColor.MatchString(value) {
-				return panel, fmt.Errorf("invalid panel icon color")
-			}
-			panel.IconColor = value
-		case "script-name":
-			panel.Script = value
-		case "update-interval":
-			seconds, err := strconv.ParseInt(value, 10, 32)
-			if err != nil || seconds < 0 {
-				return panel, fmt.Errorf("invalid panel update interval")
-			}
-			panel.UpdateInterval = int32(seconds)
-		default:
-			return panel, fmt.Errorf("unsupported panel field: %s", key)
-		}
+	items, ok := value.([]any)
+	if !ok {
+		return fmt.Errorf("panels must be an array")
 	}
-	if panel.Title == "" && panel.Content == "" && panel.Script == "" {
-		return panel, fmt.Errorf("panel needs a title, content or generic script")
-	}
-	return panel, nil
-}
-
-func (description *moduleDescription) resolvePanels(moduleID string, pending []modulePanel) {
-	if len(pending) == 0 {
-		return
-	}
-	indices := make(map[string]int)
-	for index, value := range description.values["generic"] {
-		name := value.(moduleObject)["name"].(string)
-		if _, exists := indices[name]; exists {
-			index = -1
-		}
-		indices[name] = index
-	}
-	seen := make(map[string]bool)
-	for _, panel := range pending {
-		panel.ModuleID = moduleID
-		line := panel.line
-		if seen[panel.Name] {
-			line.Issue = "duplicate panel name: " + panel.Name
-		} else if panel.Script != "" {
-			index, found := indices[panel.Script]
-			if !found || index < 0 {
-				line.Issue = "missing or ambiguous generic panel script: " + panel.Script
-			} else {
-				panel.Index = index
-			}
-		}
-		if line.Issue != "" {
-			description.Lines["ignored"] = append(description.Lines["ignored"], line)
+	indices := map[string]int{}
+	for index, value := range description.values["scripts.generic"] {
+		entry := value.(moduleObject)
+		name, _ := entry["name"].(string)
+		if name == "" {
 			continue
 		}
+		if _, exists := indices[name]; exists {
+			indices[name] = -1
+		} else {
+			indices[name] = index
+		}
+	}
+	seen := map[string]bool{}
+	for index, value := range items {
+		entry, ok := value.(moduleObject)
+		if !ok {
+			return fmt.Errorf("panels[%d] must be an object", index)
+		}
+		if err := moduleKeys(entry, "panel", "name", "title", "content", "style", "script", "update_interval"); err != nil {
+			return err
+		}
+		panel := modulePanel{ModuleID: moduleID, Index: -1}
+		for key, field := range map[string]*string{"name": &panel.Name, "title": &panel.Title, "content": &panel.Content, "style": &panel.Style, "script": &panel.Script} {
+			text, err := moduleText(entry, key)
+			if err != nil {
+				return err
+			}
+			*field = text
+		}
+		if strings.TrimSpace(panel.Name) == "" || seen[panel.Name] {
+			return fmt.Errorf("panels must have unique non-empty names")
+		}
 		seen[panel.Name] = true
-		description.Lines["panel"] = append(description.Lines["panel"], line)
+		if panel.Style != "" && panel.Style != "good" && panel.Style != "info" && panel.Style != "alert" && panel.Style != "error" {
+			return fmt.Errorf("invalid panel style: %s", panel.Style)
+		}
+		if value, exists := entry["update_interval"]; exists {
+			number, ok := value.(json.Number)
+			seconds, err := number.Int64()
+			if !ok || err != nil || seconds < 0 || seconds > 1<<31-1 {
+				return fmt.Errorf("panel update_interval must be a non-negative 32-bit integer")
+			}
+			panel.UpdateInterval = int32(seconds)
+		}
+		if panel.Title == "" && panel.Content == "" && panel.Script == "" {
+			return fmt.Errorf("panel needs a title, content or generic script")
+		}
+		if panel.Script != "" {
+			index, found := indices[panel.Script]
+			if !found || index < 0 {
+				return fmt.Errorf("missing or ambiguous generic panel script: %s", panel.Script)
+			}
+			panel.Index = index
+			entry := description.values["scripts.generic"][index].(moduleObject)
+			panel.Disabled, _ = entry["disabled"].(bool)
+		} else if panel.UpdateInterval > 0 {
+			return fmt.Errorf("panel update_interval requires a generic script")
+		}
+		data, _ := json.Marshal(entry)
+		description.Lines["panel"] = append(description.Lines["panel"], moduleLine{Text: string(data)})
 		description.Panels = append(description.Panels, panel)
 	}
+	return nil
 }
 
-func DescribeProfileSurgePanels(content string) (string, error) {
+func DescribeProfileModulePanels(content string) (string, error) {
 	panels := []modulePanel{}
 	_, err := expandModuleConfig(baseContext(nil), content, &panels)
 	if err != nil {

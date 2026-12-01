@@ -3,529 +3,535 @@ package libbox
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"math"
-	"net/netip"
+	"io"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sagernet/sing-box/experimental/httpdebug"
 	"github.com/sagernet/sing-box/option"
 )
 
-type moduleLine struct {
-	Text  string `json:"text"`
-	Issue string `json:"issue,omitempty"`
-	Kind  string `json:"kind,omitempty"`
-	Index int    `json:"index,omitempty"`
-}
+type moduleObject = map[string]any
 
-type moduleArgument struct {
-	Name    string `json:"name"`
-	Default string `json:"default"`
+type moduleLine struct {
+	Text     string `json:"text"`
+	Issue    string `json:"issue,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Index    int    `json:"index,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 type moduleDescription struct {
-	Name         string                  `json:"name"`
-	Description  string                  `json:"description"`
-	System       string                  `json:"system"`
-	ArgumentHelp string                  `json:"argumentHelp"`
-	Arguments    []moduleArgument        `json:"arguments"`
-	Lines        map[string][]moduleLine `json:"lines"`
-	HasScripts   bool                    `json:"hasScripts"`
-	Panels       []modulePanel           `json:"panels,omitempty"`
-	values       map[string][]any
-	hosts        moduleHostPatch
+	Name        string                  `json:"name"`
+	Description string                  `json:"description"`
+	Supported   bool                    `json:"supported"`
+	Error       string                  `json:"error,omitempty"`
+	Lines       map[string][]moduleLine `json:"lines"`
+	HasScripts  bool                    `json:"hasScripts"`
+	Panels      []modulePanel           `json:"panels,omitempty"`
+	values      map[string][]any
+	resources   map[string]moduleObject
+	hosts       []string
+	invalid     error
 }
 
-type moduleHostPatch struct {
-	insert, append, replace []string
-	invalid                 error
-}
+const moduleFormatError = "B-box modules must be JSON documents with format b-box-module and version 1 (.bbmd)."
 
-func (description *moduleDescription) addHosts(line, value string) {
-	mode := "replace"
-	for _, token := range []string{"%APPEND%", "%INSERT%"} {
-		if strings.HasPrefix(value, token) {
-			mode, value = token, strings.TrimSpace(value[len(token):])
-			break
-		}
+// Decode with UseNumber throughout and reject duplicate keys and trailing JSON
+// before native option decoders receive a contribution.
+func decodeModuleJSON(data []byte) (any, error) {
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("module JSON must be UTF-8")
 	}
-	hosts := []string{}
-	for _, raw := range strings.Split(value, ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		host, err := httpdebug.NormalizeMITMHost(raw)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var value func() (any, error)
+	value = func() (any, error) {
+		token, err := decoder.Token()
 		if err != nil {
-			issue := fmt.Errorf("invalid MITM host %q: %w", raw, err)
-			description.Lines["ignored"] = append(description.Lines["ignored"], moduleLine{Text: line, Issue: issue.Error()})
-			if mode == "replace" || strings.HasPrefix(raw, "-") {
-				description.hosts.invalid = issue
-				return
-			}
-			continue
+			return nil, err
 		}
-		hosts = append(hosts, host)
+		switch token {
+		case json.Delim('{'):
+			object := moduleObject{}
+			for decoder.More() {
+				keyToken, err := decoder.Token()
+				if err != nil {
+					return nil, err
+				}
+				key, ok := keyToken.(string)
+				if !ok {
+					return nil, fmt.Errorf("invalid module JSON object key")
+				}
+				if _, exists := object[key]; exists {
+					return nil, fmt.Errorf("duplicate module JSON key: %s", key)
+				}
+				object[key], err = value()
+				if err != nil {
+					return nil, err
+				}
+			}
+			_, err := decoder.Token()
+			return object, err
+		case json.Delim('['):
+			items := []any{}
+			for decoder.More() {
+				item, err := value()
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, item)
+			}
+			_, err := decoder.Token()
+			return items, err
+		default:
+			if _, delimiter := token.(json.Delim); delimiter {
+				return nil, fmt.Errorf("invalid module JSON delimiter")
+			}
+			return token, nil
+		}
 	}
-	if mode != "replace" && len(hosts) == 0 {
-		return
+	result, err := value()
+	if err != nil {
+		return nil, err
 	}
-	patch := &description.hosts
-	switch {
-	case mode == "replace":
-		patch.insert, patch.append, patch.replace = nil, nil, hosts
-	case mode == "%INSERT%" && patch.replace != nil:
-		patch.replace = append(hosts, patch.replace...)
-	case mode == "%APPEND%" && patch.replace != nil:
-		patch.replace = append(patch.replace, hosts...)
-	case mode == "%INSERT%":
-		patch.insert = append(hosts, patch.insert...)
-	default:
-		patch.append = append(patch.append, hosts...)
+	if _, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("unexpected trailing module JSON")
+		}
+		return nil, err
 	}
-	description.Lines["mitm"] = append(description.Lines["mitm"], moduleLine{Text: line})
+	return result, nil
 }
 
-var moduleParam = regexp.MustCompile(`^[a-z][a-z0-9-]*\s*=`)
-var moduleVariable = regexp.MustCompile(`\{\{\{([^{}]+)\}\}\}`)
+func moduleKeys(object moduleObject, location string, allowed ...string) error {
+	for key := range object {
+		if !slices.Contains(allowed, key) {
+			return fmt.Errorf("unsupported %s field: %s", location, key)
+		}
+	}
+	return nil
+}
+
+func moduleText(object moduleObject, key string) (string, error) {
+	if value, exists := object[key]; exists {
+		text, ok := value.(string)
+		if !ok {
+			return "", fmt.Errorf("%s must be a string", key)
+		}
+		return text, nil
+	}
+	return "", nil
+}
 
 func moduleResource(source option.ModuleOptions, name string) (remote, encoded string, err error) {
+	if name == "" || strings.ContainsAny(name, "\r\n\x00") {
+		return "", "", fmt.Errorf("invalid module resource path")
+	}
 	ref, err := url.Parse(name)
-	if err != nil || name == "" {
-		return "", "", fmt.Errorf("invalid resource path")
+	if err != nil {
+		return "", "", fmt.Errorf("invalid module resource path")
 	}
 	if source.URL != "" {
 		base, err := url.Parse(source.URL)
-		if err != nil || base.Hostname() == "" || base.Scheme != "https" && base.Scheme != "http" {
+		if err != nil || base.Hostname() == "" || base.Scheme != "https" && base.Scheme != "http" || base.User != nil {
 			return "", "", fmt.Errorf("invalid module URL")
 		}
 		ref = base.ResolveReference(ref)
 	}
-	if (ref.Scheme == "http" || ref.Scheme == "https") && ref.Hostname() != "" {
+	if (ref.Scheme == "http" || ref.Scheme == "https") && ref.Hostname() != "" && ref.User == nil {
 		return ref.String(), "", nil
 	}
-	if source.URL == "" && ref.Scheme == "" {
-		if data, ok := source.Attachments[name]; ok && path.Base(name) == name && name != "." && name != ".." {
+	if source.URL == "" && ref.Scheme == "" && ref.Host == "" && ref.RawQuery == "" && ref.Fragment == "" && !path.IsAbs(name) && path.Clean(name) == name && name != "." && !strings.HasPrefix(name, "../") {
+		if data, ok := source.Attachments[name]; ok {
+			if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+				return "", "", fmt.Errorf("invalid base64 module attachment: %s", name)
+			}
 			return "", data, nil
 		}
 	}
 	return "", "", fmt.Errorf("missing module attachment or unsupported URL: %s", name)
 }
 
-func moduleScript(source option.ModuleOptions, line string) (string, moduleObject, error) {
-	name, text, found := strings.Cut(line, "=")
-	name = strings.TrimSpace(name)
-	options := map[string]string{}
-	if first, rest, legacy := strings.Cut(line, " "); legacy && (first == "http-request" || first == "http-response" || first == "cron" || first == "event" || first == "generic") && !strings.HasPrefix(strings.TrimSpace(rest), "=") {
-		rest = strings.TrimSpace(rest)
-		end := strings.IndexAny(rest, " \t")
-		if strings.HasPrefix(rest, `"`) {
-			end = strings.IndexByte(rest[1:], '"')
-			if end >= 0 {
-				end += 2
-			}
-		}
-		if end < 0 {
-			return "", nil, fmt.Errorf("missing script parameters")
-		}
-		value := moduleUnquote(rest[:end])
-		name = ""
-		options["type"] = first
-		text = strings.TrimSpace(rest[end:])
-		switch first {
-		case "cron":
-			options["cronexp"] = value
-		case "event":
-			options["event-name"] = value
-		case "generic":
-			name = value
-		default:
-			options["pattern"] = value
-		}
-	} else if !found {
-		return "", nil, fmt.Errorf("expected a script declaration")
-	}
-	fields, ok := moduleFields(text, false)
-	if !ok {
-		return "", nil, fmt.Errorf("unterminated quote")
-	}
-	key := ""
-	for _, field := range fields {
-		if moduleParam.MatchString(field) {
-			var value string
-			key, value, _ = strings.Cut(field, "=")
-			key = strings.TrimSpace(key)
-			options[key] = strings.TrimSpace(value)
-		} else if key != "" {
-			options[key] += "," + field
-		} else {
-			return "", nil, fmt.Errorf("invalid script parameter")
+func moduleInterval(entry moduleObject, key string) error {
+	if value, exists := entry[key]; exists {
+		number, ok := value.(json.Number)
+		seconds, err := number.Int64()
+		if !ok || err != nil || seconds < 0 || seconds > int64((1<<63-1)/time.Second) {
+			return fmt.Errorf("%s must be a non-negative integer representable as a duration", key)
 		}
 	}
-	for key, value := range options {
-		options[key] = moduleUnquote(value)
+	return nil
+}
+
+func resolveModuleFile(source option.ModuleOptions, entry moduleObject) error {
+	if err := moduleInterval(entry, "update_interval"); err != nil {
+		return err
 	}
-	remote, data, err := moduleResource(source, options["script-path"])
+	if entry["data_type"] != "file" {
+		return nil
+	}
+	name, err := moduleText(entry, "data")
 	if err != nil {
-		return "", nil, err
+		return err
 	}
-	if name == "" {
-		name = path.Base(options["script-path"])
+	remote, data, err := moduleResource(source, name)
+	if err != nil {
+		return err
 	}
-	entry := moduleObject{"name": name}
+	if remote != "" {
+		entry["data"] = remote
+	} else {
+		entry["data_type"], entry["data"] = "base64", data
+		delete(entry, "update_interval")
+	}
+	return nil
+}
+
+func resolveModuleScript(source option.ModuleOptions, entry moduleObject) error {
+	if err := moduleInterval(entry, "script_update_interval"); err != nil {
+		return err
+	}
+	name, err := moduleText(entry, "script_path")
+	if err != nil || name == "" {
+		return err
+	}
+	// Check the native source choice before embedding an attachment so that a
+	// source/script_path combination cannot be silently accepted after rewriting.
+	for _, key := range []string{"source", "resource"} {
+		value, err := moduleText(entry, key)
+		if err != nil {
+			return err
+		}
+		if value != "" {
+			return fmt.Errorf("use source, script_path or resource, not multiple sources")
+		}
+	}
+	remote, data, err := moduleResource(source, name)
+	if err != nil {
+		return err
+	}
 	if remote != "" {
 		entry["script_path"] = remote
 	} else {
 		body, err := base64.StdEncoding.DecodeString(data)
 		if err != nil || !utf8.Valid(body) {
-			return "", nil, fmt.Errorf("invalid UTF-8 script attachment")
+			return fmt.Errorf("invalid UTF-8 script attachment: %s", name)
 		}
 		entry["source"] = string(body)
+		delete(entry, "script_path")
+		delete(entry, "script_update_interval")
 	}
-	for _, key := range slices.Sorted(maps.Keys(options)) {
-		value := options[key]
-		switch key {
-		case "timeout":
-			seconds, err := strconv.ParseFloat(value, 64)
-			if err != nil || !(seconds > 0 && seconds <= float64(math.MaxInt32)/1000) || math.Round(seconds*1000) < 1 {
-				return "", nil, fmt.Errorf("invalid timeout")
-			}
-			entry["timeout_ms"] = int(math.Round(seconds * 1000))
-		case "script-update-interval", "max-size":
-			number, err := strconv.ParseInt(value, 10, 64)
-			if err != nil || number == 0 || number < -1 || key == "script-update-interval" && number < 1 {
-				return "", nil, fmt.Errorf("invalid %s", key)
-			}
-			if key == "max-size" {
-				entry["max_body_bytes"] = number
-			} else if remote != "" {
-				entry["script_update_interval"] = number
-			}
-		case "argument":
-			entry["argument"] = value
-		case "debug", "requires-body", "binary-body-mode", "full-header-mode":
-			if value == "true" || value == "1" {
-				entry[map[string]string{"debug": "debug", "requires-body": "requires_body", "binary-body-mode": "binary_body", "full-header-mode": "full_headers"}[key]] = true
-			} else if value != "false" && value != "0" {
-				return "", nil, fmt.Errorf("invalid %s", key)
-			}
-		case "type", "script-path", "pattern", "event-name", "cronexp":
-		default:
-			return "", nil, fmt.Errorf("unsupported script parameter: %s", key)
-		}
-	}
-	kind := options["type"]
-	switch kind {
-	case "http-request", "http-response":
-		if options["pattern"] == "" {
-			return "", nil, fmt.Errorf("missing pattern")
-		}
-		entry["phase"] = strings.TrimPrefix(kind, "http-")
-		entry["pattern"] = options["pattern"]
-		kind = "http"
-	case "cron":
-		entry["cron"] = options["cronexp"]
-	case "event":
-		entry["event"] = options["event-name"]
-	case "", "generic":
-		kind = "generic"
-	default:
-		return "", nil, fmt.Errorf("unsupported script type: %s", kind)
-	}
-	return kind, entry, nil
+	return nil
 }
 
 func readModule(source option.ModuleOptions) moduleDescription {
-	result := moduleDescription{Lines: map[string][]moduleLine{}, values: map[string][]any{}}
-	lines := strings.Split(strings.TrimPrefix(source.Content, "\ufeff"), "\n")
-	args := map[string]string{}
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if !strings.HasPrefix(line, "#!") {
-			continue
-		}
-		key, value, ok := strings.Cut(line[2:], "=")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "name":
-			result.Name = value
-		case "desc":
-			result.Description = value
-		case "system":
-			result.System = value
-		case "arguments-desc":
-			result.ArgumentHelp = strings.ReplaceAll(value, `\n`, "\n")
-		case "arguments":
-			fields, _ := moduleFields(value, false)
-			for _, field := range fields {
-				name, fallback, _ := strings.Cut(field, ":")
-				name = strings.TrimSpace(name)
-				if _, exists := args[name]; name == "" || exists {
-					continue
-				}
-				fallback = moduleUnquote(strings.TrimSpace(fallback))
-				result.Arguments = append(result.Arguments, moduleArgument{name, fallback})
-				args[name] = fallback
-				if override, ok := source.Arguments[name]; ok {
-					args[name] = override
-				}
-			}
-		}
+	return readModuleContext(baseContext(nil), source)
+}
+
+func readModuleContext(ctx context.Context, source option.ModuleOptions) (result moduleDescription) {
+	result = moduleDescription{Name: source.Name, Lines: map[string][]moduleLine{}, values: map[string][]any{}, resources: map[string]moduleObject{}}
+	content := strings.TrimSpace(strings.TrimPrefix(source.Content, "\ufeff"))
+	fail := func(err error) moduleDescription {
+		result.Error, result.invalid = err.Error(), err
+		result.Lines, result.values = map[string][]moduleLine{}, map[string][]any{}
+		result.resources, result.hosts, result.Panels = nil, nil, nil
+		result.HasScripts = false
+		return result
 	}
-	section := ""
-	var panels []modulePanel
-	conditional := 0
-	extraBudget := 8 << 20
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		directive := strings.ToLower(line)
-		if strings.HasPrefix(directive, "#!if ") || strings.HasPrefix(directive, "#!if=") {
-			conditional++
+	value, err := decodeModuleJSON([]byte(content))
+	if err != nil {
+		return fail(fmt.Errorf("invalid B-box module JSON: %w", err))
+	}
+	document, ok := value.(moduleObject)
+	if !ok || document["format"] != "b-box-module" {
+		return fail(fmt.Errorf("%s", moduleFormatError))
+	}
+	result.Supported = true
+	version, ok := document["version"].(json.Number)
+	versionNumber, versionErr := version.Int64()
+	if !ok || versionErr != nil || versionNumber != 1 {
+		return fail(fmt.Errorf("unsupported B-box module version; expected version 1"))
+	}
+	if err := moduleKeys(document, "module", "format", "version", "name", "description", "dns", "route", "mitm", "http_rewrite", "scripts", "panels"); err != nil {
+		return fail(err)
+	}
+	if name, err := moduleText(document, "name"); err != nil {
+		return fail(err)
+	} else if name != "" {
+		result.Name = name
+	}
+	if result.Description, err = moduleText(document, "description"); err != nil {
+		return fail(err)
+	}
+	contributions := moduleObject{}
+	display := map[string][]moduleLine{}
+	for _, section := range []string{"dns", "route", "mitm", "http_rewrite", "scripts"} {
+		value, exists := document[section]
+		if !exists {
 			continue
 		}
-		if directive == "#!endif" && conditional > 0 {
-			conditional--
-			continue
+		object, ok := value.(moduleObject)
+		if !ok {
+			return fail(fmt.Errorf("%s must be an object", section))
 		}
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "//") {
-			continue
-		}
-		if conditional > 0 {
-			result.Lines["ignored"] = append(result.Lines["ignored"], moduleLine{Text: line, Issue: "Conditional block"})
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			continue
-		}
-		exceeded := false
-		expanded := moduleVariable.ReplaceAllStringFunc(line, func(token string) string {
-			if value, ok := args[token[3:len(token)-3]]; ok {
-				extra := max(0, len(value)-len(token))
-				if extra > extraBudget {
-					exceeded = true
-					return token
-				}
-				extraBudget -= extra
-				return value
-			}
-			return token
-		})
-		if exceeded {
-			result.Lines["ignored"] = append(result.Lines["ignored"], moduleLine{Text: line, Issue: "Module argument expansion is too large"})
-			continue
-		}
-		if section == "script" {
-			result.HasScripts = true
-		}
-		line = strings.TrimSpace(expanded)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "//") {
-			continue
-		}
-		group := section
-		display := moduleLine{Text: line}
-		var err error
+		var keys []string
 		switch section {
-		case "panel":
-			var panel modulePanel
-			panel, err = parseModulePanel(line)
-			if err == nil {
-				panels = append(panels, panel)
+		case "dns":
+			keys = []string{"servers", "rules"}
+		case "route":
+			keys = []string{"rule_set", "rules"}
+		case "mitm":
+			keys = []string{"hosts"}
+		case "http_rewrite":
+			keys = []string{"url_rewrite", "header_rewrite", "body_rewrite", "map_local", "map_remote", "resources"}
+		case "scripts":
+			keys = []string{"http", "stream", "cron", "event", "generic", "resources"}
+		}
+		if err := moduleKeys(object, section, keys...); err != nil {
+			return fail(err)
+		}
+		for _, key := range keys {
+			value, exists := object[key]
+			if !exists {
 				continue
 			}
-		case "rule":
-			if kind, _, _ := strings.Cut(line, ","); strings.EqualFold(strings.TrimSpace(kind), "URL-REGEX") {
-				fields, ok := moduleFields(line, true)
-				if !ok || len(fields) != 3 || moduleUnquote(fields[1]) == "" {
-					err = fmt.Errorf("invalid URL-REGEX rule")
-					break
+			if key == "resources" {
+				resources, ok := value.(moduleObject)
+				if !ok {
+					return fail(fmt.Errorf("%s.resources must be an object", section))
 				}
-				action := map[string]string{"REJECT": "reject", "REJECT-200": "reject-200", "REJECT-DICT": "reject-dict", "REJECT-TINYGIF": "reject-tinygif"}[strings.ToUpper(fields[2])]
-				if action == "" {
-					err = fmt.Errorf("unsupported URL-REGEX policy")
-					break
+				isolated := moduleObject{}
+				for name, value := range resources {
+					entry, ok := value.(moduleObject)
+					if !ok || strings.TrimSpace(name) == "" {
+						return fail(fmt.Errorf("%s.resources must contain named resource objects", section))
+					}
+					if err := moduleKeys(entry, section+".resources", "data_type", "data", "update_interval"); err != nil {
+						return fail(err)
+					}
+					if err := resolveModuleFile(source, entry); err != nil {
+						return fail(fmt.Errorf("%s resource %q: %w", section, name, err))
+					}
+					isolated[moduleResourceName(source.ID, section, name)] = entry
 				}
-				entry := moduleObject{"pattern": moduleUnquote(fields[1]), "action": action}
-				var check httpdebug.RewriteConfig
-				encoded, _ := json.Marshal(moduleObject{"url_rewrite": []any{entry}})
-				err = json.Unmarshal(encoded, &check)
-				if err == nil {
-					group = "url rewrite"
-					result.values["url_rewrite"] = append(result.values["url_rewrite"], entry)
-				}
-				break
+				object[key], result.resources[section] = isolated, isolated
+				continue
 			}
-			rule, policy, ok := moduleRule(line)
+			items, ok := value.([]any)
 			if !ok {
-				err = fmt.Errorf("unsupported route condition or modifier")
-				break
+				return fail(fmt.Errorf("%s.%s must be an array", section, key))
 			}
-			switch strings.ToUpper(policy) {
-			case "REJECT":
-				rule["action"] = "reject"
-			case "REJECT-DROP":
-				rule["action"] = "reject"
-				rule["method"] = "drop"
-			case "REJECT-NO-DROP":
-				rule["action"] = "reject"
-				rule["no_drop"] = true
-			default:
-				rule["outbound"] = policy
-			}
-			result.values["rules"] = append(result.values["rules"], rule)
-		case "host":
-			host, addresses, ok := strings.Cut(line, "=")
-			host = strings.TrimSpace(host)
-			if !ok || !moduleHostname.MatchString(host) {
-				err = fmt.Errorf("expected an exact hostname and IP addresses")
-				break
-			}
-			answers := map[string][]string{}
-			for _, item := range strings.Split(addresses, ",") {
-				addr, parseErr := netip.ParseAddr(strings.TrimSpace(item))
-				if parseErr != nil {
-					err = fmt.Errorf("not an IP address")
-					break
+			for index, value := range items {
+				if section != "mitm" {
+					data, _ := json.Marshal(value)
+					display[section+"."+key] = append(display[section+"."+key], moduleLine{Text: string(data)})
 				}
-				record := "A"
-				if addr.Is6() {
-					record = "AAAA"
+				if section == "mitm" {
+					host, ok := value.(string)
+					if !ok {
+						return fail(fmt.Errorf("mitm.hosts[%d] must be a string", index))
+					}
+					normalized, err := httpdebug.NormalizeMITMHost(host)
+					if err != nil {
+						return fail(fmt.Errorf("mitm.hosts[%d]: %w", index, err))
+					}
+					items[index] = normalized
+					result.hosts = append(result.hosts, normalized)
+					continue
 				}
-				answers[record] = append(answers[record], fmt.Sprintf("%s. 60 IN %s %s", strings.TrimSuffix(host, "."), record, addr))
-			}
-			if err == nil {
-				for _, record := range []string{"A", "AAAA"} {
-					result.values["dns"] = append(result.values["dns"], moduleObject{"domain": strings.TrimSuffix(host, "."), "query_type": record, "action": "predefined", "answer": answers[record]})
+				entry, ok := value.(moduleObject)
+				if !ok {
+					return fail(fmt.Errorf("%s.%s[%d] must be a native JSON object", section, key, index))
 				}
-			}
-		case "mitm":
-			key, value, ok := strings.Cut(line, "=")
-			if !ok || !strings.EqualFold(strings.TrimSpace(key), "hostname") {
-				err = fmt.Errorf("unsupported MITM setting")
-				break
-			}
-			result.addHosts(line, strings.TrimSpace(value))
-			continue
-		case "url rewrite", "body rewrite", "header rewrite", "map local":
-			key := strings.ReplaceAll(section, " ", "_")
-			var value any = line
-			if key == "map_local" {
-				var entry httpdebug.MapLocal
-				encoded, _ := json.Marshal(line)
-				err = json.Unmarshal(encoded, &entry)
-				if err == nil && entry.DataType == "file" {
-					var remote, data string
-					remote, data, err = moduleResource(source, entry.Data)
-					if err == nil {
-						type plain httpdebug.MapLocal
-						entry.Data = remote
-						if remote == "" {
-							entry.DataType = "base64"
-							entry.Data = data
-							entry.UpdateInterval = 0
+				if section == "scripts" {
+					if err := resolveModuleScript(source, entry); err != nil {
+						return fail(fmt.Errorf("scripts.%s[%d]: %w", key, index, err))
+					}
+				} else if section == "http_rewrite" && key == "map_local" {
+					if err := resolveModuleFile(source, entry); err != nil {
+						return fail(fmt.Errorf("http_rewrite.map_local[%d]: %w", index, err))
+					}
+				} else if section == "route" && key == "rule_set" {
+					// Disk rule sets are profile-directory resources. Modules do not
+					// materialize their attachments into that directory.
+					if entry["type"] == "local" || entry["initial_path"] != nil {
+						return fail(fmt.Errorf("module rule sets support inline rules or remote URLs; local paths and initial_path are unsupported"))
+					}
+				}
+				if section == "scripts" || section == "http_rewrite" {
+					resource, err := moduleText(entry, "resource")
+					if err != nil {
+						return fail(err)
+					}
+					if resource != "" {
+						declared, ok := object["resources"].(moduleObject)
+						if !ok {
+							return fail(fmt.Errorf("unknown %s module resource %q", section, resource))
 						}
-						value = plain(entry)
+						// Resources may already have been isolated earlier in this
+						// loop; inspect both identities without changing the source name.
+						_, rawExists := declared[resource]
+						_, isolatedExists := declared[moduleResourceName(source.ID, section, resource)]
+						if !rawExists && !isolatedExists {
+							return fail(fmt.Errorf("unknown %s module resource %q", section, resource))
+						}
+						entry["resource"] = moduleResourceName(source.ID, section, resource)
 					}
 				}
 			}
-			if err == nil {
-				var check httpdebug.RewriteConfig
-				encoded, _ := json.Marshal(moduleObject{key: []any{value}})
-				err = json.Unmarshal(encoded, &check)
-				if err == nil {
-					result.values[key] = append(result.values[key], value)
-				}
+			if section != "mitm" {
+				result.values[section+"."+key] = items
 			}
-		case "script":
-			var kind string
-			var entry moduleObject
-			kind, entry, err = moduleScript(source, line)
-			if err == nil {
-				var check httpdebug.ScriptsConfig
-				encoded, _ := json.Marshal(moduleObject{kind: []any{entry}})
-				err = json.Unmarshal(encoded, &check)
-				if err == nil {
-					display.Kind = kind
-					display.Index = len(result.values[kind])
-					result.values[kind] = append(result.values[kind], entry)
-				}
-			}
-		default:
-			err = fmt.Errorf("unsupported section [%s]", section)
 		}
-		if err != nil {
-			group = "ignored"
-			display.Issue = err.Error()
+		if section == "dns" || section == "route" {
+			contributions[section] = object
+		} else {
+			moduleChild(contributions, "experimental")[section] = object
 		}
-		result.Lines[group] = append(result.Lines[group], display)
 	}
-	result.resolvePanels(source.ID, panels)
-	return result
+	// Native polymorphic DNS/route decoders use the active core context, and
+	// processing decoders compile their real rule/script schema without IO.
+	encoded, err := json.Marshal(contributions)
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := parseConfig(ctx, string(encoded)); err != nil {
+		return fail(fmt.Errorf("invalid module contribution: %w", err))
+	}
+	if err := result.readPanels(source.ID, document); err != nil {
+		return fail(err)
+	}
+	for _, section := range []string{"dns", "route", "http_rewrite", "scripts"} {
+		for _, key := range moduleGroupKeys(section) {
+			for index := range result.values[section+"."+key] {
+				line := display[section+"."+key][index]
+				group := key
+				switch section {
+				case "dns":
+					group = "dns " + key
+				case "route":
+					if key == "rules" {
+						group = "rule"
+					} else {
+						group = "rule sets"
+					}
+				case "http_rewrite":
+					group = strings.ReplaceAll(key, "_", " ")
+				case "scripts":
+					group, line.Kind, line.Index = "script", key, index
+					entry := result.values[section+"."+key][index].(moduleObject)
+					line.Disabled, _ = entry["disabled"].(bool)
+					result.HasScripts = true
+				}
+				result.Lines[group] = append(result.Lines[group], line)
+			}
+		}
+	}
+	for _, host := range result.hosts {
+		result.Lines["mitm"] = append(result.Lines["mitm"], moduleLine{Text: host})
+	}
+	return
 }
 
-var moduleHostname = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?$`)
+func moduleResourceName(id, section, name string) string {
+	hash := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("b-box-module:%x:%s:%s", hash, section, name)
+}
 
-func DescribeSurgeModule(moduleJSON string) (string, error) {
+func moduleGroupKeys(section string) []string {
+	switch section {
+	case "dns":
+		return []string{"servers", "rules"}
+	case "route":
+		return []string{"rule_set", "rules"}
+	case "scripts":
+		return []string{"http", "stream", "cron", "event", "generic"}
+	default:
+		return []string{"url_rewrite", "header_rewrite", "body_rewrite", "map_local", "map_remote"}
+	}
+}
+
+func moduleChild(parent moduleObject, key string) moduleObject {
+	child, _ := parent[key].(moduleObject)
+	if child == nil {
+		child = moduleObject{}
+		parent[key] = child
+	}
+	return child
+}
+
+func DescribeModule(moduleJSON string) (string, error) {
+	value, err := decodeModuleJSON([]byte(moduleJSON))
+	if err != nil {
+		return "", err
+	}
+	if _, ok := value.(moduleObject); !ok {
+		return "", fmt.Errorf("module storage must be an object")
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
 	var source option.ModuleOptions
-	if err := json.Unmarshal([]byte(moduleJSON), &source); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&source); err != nil {
 		return "", err
 	}
 	data, err := json.Marshal(readModule(source))
 	return string(data), err
 }
 
-func DescribeProfileSurgeModule(content, id string) (string, error) {
-	stored, err := parseConfig(baseContext(nil), content)
+func DescribeProfileModule(content, id string) (string, error) {
+	ctx := baseContext(nil)
+	stored, err := parseConfig(ctx, content)
 	if err != nil {
 		return "", err
 	}
 	offsets := map[string]int{"cron": 0, "event": 0, "generic": 0}
 	if stored.Experimental != nil {
 		if base := stored.Experimental.Scripts; base != nil {
-			offsets["cron"] = len(base.Cron)
-			offsets["event"] = len(base.Event)
-			offsets["generic"] = len(base.Generic)
+			offsets["cron"], offsets["event"], offsets["generic"] = len(base.Cron), len(base.Event), len(base.Generic)
 		}
 		for _, source := range stored.Experimental.Modules {
 			if source.ID != id && !source.Enabled {
 				continue
 			}
-			parsed := readModule(source)
+			parsed := readModuleContext(ctx, source)
 			if source.ID == id {
-				delete(parsed.Lines, "mitm")
-				for _, host := range slices.Concat(parsed.hosts.insert, parsed.hosts.replace, parsed.hosts.append) {
-					parsed.Lines["mitm"] = append(parsed.Lines["mitm"], moduleLine{Text: host})
-				}
-				for index, line := range parsed.Lines["script"] {
-					parsed.Lines["script"][index].Index += offsets[line.Kind]
-				}
-				for index := range parsed.Panels {
-					if parsed.Panels[index].Index >= 0 {
-						parsed.Panels[index].Index += offsets["generic"]
-					}
-				}
+				parsed.offsetTasks(offsets)
 				data, err := json.Marshal(parsed)
 				return string(data), err
 			}
+			if parsed.invalid != nil {
+				return "", fmt.Errorf("module %q: %w", source.ID, parsed.invalid)
+			}
 			for kind := range offsets {
-				offsets[kind] += len(parsed.values[kind])
+				offsets[kind] += len(parsed.values["scripts."+kind])
 			}
 		}
 	}
 	return "", fmt.Errorf("module not found")
+}
+
+func (description *moduleDescription) offsetTasks(offsets map[string]int) {
+	for index, line := range description.Lines["script"] {
+		description.Lines["script"][index].Index += offsets[line.Kind]
+	}
+	for index := range description.Panels {
+		if description.Panels[index].Index >= 0 {
+			description.Panels[index].Index += offsets["generic"]
+		}
+	}
 }
 
 func effectiveModuleConfig(ctx context.Context, content string) (string, error) {
@@ -549,25 +555,15 @@ func expandModuleConfig(ctx context.Context, content string, panels *[]modulePan
 	if err != nil {
 		return "", err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var root moduleObject
-	if err = decoder.Decode(&root); err != nil {
+	value, err := decodeModuleJSON(data)
+	if err != nil {
 		return "", err
 	}
-	object := func(parent moduleObject, key string) moduleObject {
-		child, _ := parent[key].(map[string]any)
-		if child == nil {
-			child = moduleObject{}
-			parent[key] = child
-		}
-		return child
-	}
-	experimental := object(root, "experimental")
+	root := value.(moduleObject)
+	experimental := moduleChild(root, "experimental")
 	groups := map[string][]any{}
-	var hosts moduleHostPatch
-	types := uiConfigOutboundTypes(stored)
-	direct := ""
+	resources := map[string]moduleObject{}
+	var hosts []string
 	ids := map[string]bool{}
 	genericOffset := 0
 	if stored.Experimental.Scripts != nil {
@@ -581,80 +577,72 @@ func expandModuleConfig(ctx context.Context, content string, panels *[]modulePan
 		if !source.Enabled {
 			continue
 		}
-		parsed := readModule(source)
-		if parsed.hosts.invalid != nil {
-			return "", fmt.Errorf("module %q: %w", source.ID, parsed.hosts.invalid)
+		parsed := readModuleContext(ctx, source)
+		if parsed.invalid != nil {
+			return "", fmt.Errorf("module %q: %w", source.ID, parsed.invalid)
 		}
-		if hosts.replace == nil {
-			hosts.insert = append(hosts.insert, parsed.hosts.insert...)
-			hosts.append = append(hosts.append, parsed.hosts.append...)
-			hosts.replace = parsed.hosts.replace
-		}
+		hosts = append(hosts, parsed.hosts...)
 		if panels != nil {
-			for _, panel := range parsed.Panels {
-				if panel.Index >= 0 {
-					panel.Index += genericOffset
-				}
-				*panels = append(*panels, panel)
-			}
-			genericOffset += len(parsed.values["generic"])
+			parsed.offsetTasks(map[string]int{"generic": genericOffset})
+			*panels = append(*panels, parsed.Panels...)
 		}
-		for _, item := range parsed.values["rules"] {
-			rule := item.(moduleObject)
-			target, _ := rule["outbound"].(string)
-			if strings.EqualFold(target, "DIRECT") {
-				if direct == "" {
-					direct = "module-direct"
-					for number := 2; types[direct] != ""; number++ {
-						direct = fmt.Sprintf("module-direct-%d", number)
-					}
-					list, _ := root["outbounds"].([]any)
-					root["outbounds"] = append(list, moduleObject{"type": "direct", "tag": direct})
-				}
-				rule["outbound"] = direct
-			} else if target != "" && types[target] == "" {
-				return "", fmt.Errorf("module %q: unknown outbound %q", source.Name, target)
-			}
-		}
+		genericOffset += len(parsed.values["scripts.generic"])
 		for key, values := range parsed.values {
 			groups[key] = append(groups[key], values...)
 		}
+		for section, dictionary := range parsed.resources {
+			if resources[section] == nil {
+				resources[section] = moduleObject{}
+			}
+			for name, value := range dictionary {
+				resources[section][name] = value
+			}
+		}
 	}
-	for key, values := range groups {
-		if len(values) == 0 {
+	for _, section := range []string{"dns", "route", "http_rewrite", "scripts"} {
+		for _, key := range moduleGroupKeys(section) {
+			values := groups[section+"."+key]
+			if len(values) == 0 {
+				continue
+			}
+			parent := root
+			if section == "http_rewrite" || section == "scripts" {
+				parent = experimental
+			}
+			parent = moduleChild(parent, section)
+			existing, _ := parent[key].([]any)
+			if section == "dns" && key == "servers" || section == "route" && key == "rule_set" || section == "scripts" && key != "http" && key != "stream" {
+				parent[key] = append(existing, values...)
+			} else {
+				parent[key] = append(values, existing...)
+			}
+		}
+	}
+	for section, dictionary := range resources {
+		if len(dictionary) == 0 {
 			continue
 		}
-		var parent moduleObject
-		last := false
-		switch key {
-		case "rules":
-			parent = object(root, "route")
-		case "dns":
-			parent = object(root, "dns")
-			key = "rules"
-		case "http", "cron", "event", "generic":
-			parent = object(experimental, "scripts")
-			last = key != "http"
-		default:
-			parent = object(experimental, "http_rewrite")
-		}
-		existing, _ := parent[key].([]any)
-		if last {
-			parent[key] = append(existing, values...)
-		} else {
-			parent[key] = append(values, existing...)
+		parent := moduleChild(moduleChild(experimental, section), "resources")
+		for name, value := range dictionary {
+			if _, exists := parent[name]; exists {
+				return "", fmt.Errorf("module resource conflicts with profile resource: %s", name)
+			}
+			parent[name] = value
 		}
 	}
-	if hosts.replace != nil || len(hosts.insert)+len(hosts.append) > 0 {
-		mitm := object(experimental, "mitm")
-		combined := append([]string{}, hosts.insert...)
-		if hosts.replace != nil {
-			combined = append(combined, hosts.replace...)
-		} else if stored.Experimental.MITM != nil {
-			combined = append(combined, stored.Experimental.MITM.Hosts...)
+	if len(hosts) > 0 {
+		mitm := moduleChild(experimental, "mitm")
+		existing, _ := mitm["hosts"].([]any)
+		for _, host := range hosts {
+			existing = append(existing, host)
 		}
-		mitm["hosts"] = append(combined, hosts.append...)
+		mitm["hosts"] = existing
 	}
 	data, err = json.Marshal(root)
-	return string(data), err
+	if err != nil {
+		return "", err
+	}
+	// The caller still performs CheckConfig/box.New to validate references and
+	// initialize the complete profile. Expansion itself never runs modules.
+	return string(data), nil
 }

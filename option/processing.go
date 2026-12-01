@@ -49,16 +49,15 @@ func (o ScriptsOptions) DescribeSchema(builder schema.Builder) (*schema.Node, er
 	return node, nil
 }
 
-// ModuleOptions holds one Surge module beside the profile it extends. The
-// profile keeps the module text; libbox adds what an enabled module contributes
-// when the profile is checked or started, and never writes it back.
+// ModuleOptions stores a B-box JSON module beside the profile it extends.
+// libbox expands enabled native contributions only while checking or starting
+// the profile. Modules cannot replace global profile settings.
 type ModuleOptions struct {
-	ID        string            `json:"id,omitempty"`
-	Name      string            `json:"name,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	Enabled   bool              `json:"enabled,omitempty"`
-	Content   string            `json:"content,omitempty"`
-	Arguments map[string]string `json:"arguments,omitempty"`
+	ID          string            `json:"id,omitempty"`
+	Name        string            `json:"name,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Enabled     bool              `json:"enabled,omitempty"`
+	Content     string            `json:"content,omitempty"`
 	Attachments map[string]string `json:"attachments,omitempty"`
-	UpdatedAt int64             `json:"updated_at,omitempty"`
+	UpdatedAt   int64             `json:"updated_at,omitempty"`
 }

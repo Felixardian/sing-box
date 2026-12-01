@@ -1,6 +1,7 @@
 package libbox
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -9,106 +10,49 @@ import (
 	"github.com/sagernet/sing-box/option"
 )
 
-func TestUIModulePanels(t *testing.T) {
-	const declaration = `[Panel]
-Static = title="Title, text",content="One\nTwo",style=info
-Dynamic = script-name=helper, update-interval=60
-Missing = script-name=absent
-Dynamic = title=Duplicate
-Invalid = title=X, style=unsupported
-[Script]
-helper = script-path=helper.js`
-	module := option.ModuleOptions{ID: "panels", Enabled: true, Content: declaration, Attachments: map[string]string{"helper.js": "JGRvbmUoKTs="}}
-	parsed := readModule(module)
-	if len(parsed.Panels) != 2 || len(parsed.Lines["ignored"]) != 3 || parsed.Panels[0].Index != -1 || parsed.Panels[0].Title != "Title, text" || parsed.Panels[0].Content != "One\nTwo" || parsed.Panels[0].Style != "info" || parsed.Panels[1].UpdateInterval != 60 {
-		t.Fatal(parsed)
-	}
-	prior := module
-	prior.ID, prior.Content = "earlier", "[Script]\nother = script-path=helper.js"
-	disabled := prior
-	disabled.ID, disabled.Enabled = "off", false
-	data, err := json.Marshal(moduleObject{"experimental": moduleObject{"scripts": moduleObject{"generic": []moduleObject{{"name": "base", "source": "$done()"}}}, "modules": []option.ModuleOptions{prior, disabled, module}}})
+func nativeModuleTestJSON(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := DescribeProfileSurgePanels(string(data))
-	var panels []modulePanel
-	if err != nil || json.Unmarshal([]byte(list), &panels) != nil || len(panels) != 2 || panels[0].Index != -1 || panels[1].Index != 2 || panels[1].ModuleID != "panels" {
-		t.Fatal(list, err)
-	}
-	details, err := DescribeProfileSurgeModule(string(data), "panels")
-	if err != nil || json.Unmarshal([]byte(details), &parsed) != nil || parsed.Panels[1].Index != 2 {
-		t.Fatal(details, err)
-	}
+	return string(data)
 }
 
-func TestUIModuleHostScope(t *testing.T) {
-	for _, sample := range []struct {
-		lines, want, shown string
-		ignored            int
-		invalid            bool
-	}{
-		{"hostname = %APPEND% static.test/path, good.test", "base.test,good.test", "good.test", 1, false},
-		{"hostname = %APPEND% static.test/path", "base.test", "", 1, false},
-		{"hostname = %APPEND% last.test\nhostname = %INSERT% first.test", "first.test,base.test,last.test", "first.test last.test", 0, false},
-		{"hostname = %APPEND% discarded.test\nhostname = replaced.test\nhostname = %INSERT% first.test", "first.test,replaced.test", "first.test replaced.test", 0, false},
-		{"hostname = %APPEND% -private.test, , *.example.test, [2001:db8::1]:8443,", "base.test,-private.test,*.example.test,[2001:db8::1]:8443", "-private.test *.example.test [2001:db8::1]:8443", 0, false},
-		{"hostname =", "", "", 0, false},
-		{"hostname = %APPEND% *, -secret.test/path", "", "", 1, true},
-		{"hostname = broken.test/path", "", "", 1, true},
-	} {
-		module := option.ModuleOptions{ID: "scope", Enabled: true, Content: "[MITM]\n" + sample.lines}
-		data, err := json.Marshal(moduleObject{"experimental": moduleObject{"mitm": moduleObject{"hosts": []string{"base.test"}}, "modules": []option.ModuleOptions{module}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		details, err := DescribeProfileSurgeModule(string(data), module.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var parsed moduleDescription
-		if err := json.Unmarshal([]byte(details), &parsed); err != nil {
-			t.Fatal(err)
-		}
-		var shown []string
-		for _, line := range parsed.Lines["mitm"] {
-			shown = append(shown, line.Text)
-		}
-		if !slices.Equal(shown, strings.Fields(sample.shown)) || len(parsed.Lines["ignored"]) != sample.ignored {
-			t.Fatalf("%s: unexpected details: %s", sample.lines, details)
-		}
-		result, err := effectiveModuleConfig(baseContext(nil), string(data))
-		if sample.invalid {
-			if err == nil {
-				t.Fatal("malformed scope admitted:", sample.lines)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatal(sample.lines, err)
-		}
-		options, err := parseConfig(baseContext(nil), result)
-		if err != nil || strings.Join(options.Experimental.MITM.Hosts, ",") != sample.want {
-			t.Fatal(sample.lines, result, err)
-		}
-	}
+func nativeModuleTestSource(t *testing.T, id string, contributions moduleObject) option.ModuleOptions {
+	t.Helper()
+	contributions["format"], contributions["version"] = "b-box-module", 1
+	return option.ModuleOptions{ID: id, Enabled: true, Content: nativeModuleTestJSON(t, contributions)}
 }
 
-func TestUISurgeModuleLifecycle(t *testing.T) {
-	module := option.ModuleOptions{ID: "one", Enabled: true, Content: "#!name=Example\n#!arguments=site:default.test\n[Rule]\nDOMAIN,{{{site}}},DIRECT\nAND,((DOMAIN-SUFFIX,example.test),(DEST-PORT,80-90)),REJECT-DROP\n[MITM]\nhostname = %INSERT% first.test\n[URL Rewrite]\n^https://example.test/ - reject\n[Script]\nhelper = type=generic,script-path=helper.js", Arguments: map[string]string{"site": "one.test"}, Attachments: map[string]string{"helper.js": "JGRvbmUoKTs="}}
-	profile := func() string {
-		data, err := json.Marshal(moduleObject{"outbounds": []any{moduleObject{"type": "direct", "tag": "module-direct"}}, "experimental": moduleObject{"modules": []any{module}, "scripts": moduleObject{"generic": []any{moduleObject{"name": "base", "source": "$done();"}}}, "mitm": moduleObject{"hosts": []string{"base.test"}}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	content := profile()
-	if err := CheckConfig(content); err != nil {
+func TestUINativeModuleLifecycle(t *testing.T) {
+	module := nativeModuleTestSource(t, "native", moduleObject{
+		"name": "Native example", "description": "Uses existing profile capabilities",
+		"dns":          moduleObject{"rules": []any{moduleObject{"domain": "native.test", "action": "predefined", "answer": "native.test. 60 IN A 192.0.2.1"}}},
+		"route":        moduleObject{"rules": []any{moduleObject{"domain": "native.test", "outbound": "local"}}},
+		"mitm":         moduleObject{"hosts": []string{"native.test"}},
+		"http_rewrite": moduleObject{"url_rewrite": []any{moduleObject{"pattern": "^https://native.test/", "action": "reject"}}},
+		"scripts":      moduleObject{"generic": []any{moduleObject{"name": "helper", "source": "$done();"}}},
+	})
+	profile := nativeModuleTestJSON(t, moduleObject{
+		"outbounds": []any{moduleObject{"type": "direct", "tag": "local"}},
+		"route":     moduleObject{"rules": []any{moduleObject{"domain": "base.test", "action": "reject"}}},
+		"experimental": moduleObject{
+			"modules":      []option.ModuleOptions{module},
+			"mitm":         moduleObject{"hosts": []string{"base.test"}},
+			"scripts":      moduleObject{"generic": []any{moduleObject{"name": "base", "source": "$done();"}}},
+			"http_rewrite": moduleObject{"max_body_bytes": int64(9007199254740993)},
+		},
+	})
+	if err := CheckConfig(profile); err != nil {
 		t.Fatal(err)
 	}
-	formatted, err := FormatConfig(content)
-	if err != nil || strings.Contains(formatted.Value, `"domain":`) || !strings.Contains(formatted.Value, `"modules"`) {
+	formatted, err := FormatConfig(profile)
+	if err != nil || !strings.Contains(formatted.Value, `"modules"`) {
+		t.Fatal(formatted, err)
+	}
+	stored, err := parseConfig(baseContext(nil), formatted.Value)
+	if err != nil || len(stored.Route.Rules) != 1 || stored.Experimental.Modules[0].Content != module.Content {
 		t.Fatal(formatted, err)
 	}
 	expanded, err := effectiveModuleConfig(baseContext(nil), formatted.Value)
@@ -119,93 +63,295 @@ func TestUISurgeModuleLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(options.Route.Rules) != 2 || len(options.Outbounds) != 2 || options.Outbounds[1].Tag != "module-direct-2" || options.Route.Rules[0].DefaultOptions.Domain[0] != "one.test" {
+	if len(options.Route.Rules) != 2 || len(options.Outbounds) != 1 || options.Route.Rules[0].DefaultOptions.RouteOptions.Outbound != "local" || len(options.DNS.Rules) != 1 {
 		t.Fatal(expanded)
 	}
-	scripts := options.Experimental.Scripts
-	if scripts.Enabled || len(scripts.Generic) != 2 || scripts.Generic[0].Name != "base" || scripts.Generic[1].Source != "$done();" || options.Experimental.HTTPRewrite.Enabled || len(options.Experimental.HTTPRewrite.URLRewrite) != 1 || options.Experimental.MITM.Hosts[0] != "first.test" {
+	if options.Experimental.Scripts.Enabled || options.Experimental.HTTPRewrite.Enabled || options.Experimental.MITM.Enabled || options.Experimental.HTTPRewrite.MaxBodyBytes != 9007199254740993 {
+		t.Fatal(expanded)
+	}
+	if !slices.Equal(options.Experimental.MITM.Hosts, []string{"base.test", "native.test"}) || len(options.Experimental.Scripts.Generic) != 2 || options.Experimental.Scripts.Generic[0].Name != "base" {
 		t.Fatal(expanded)
 	}
 	again, err := effectiveModuleConfig(baseContext(nil), expanded)
-	if err != nil || again != expanded {
-		t.Fatal("expanded twice", err)
+	if err != nil || expanded != again {
+		t.Fatal("expansion was not idempotent", err)
+	}
+	parsed := readModule(module)
+	if !parsed.Supported || parsed.Error != "" || !parsed.HasScripts || parsed.Name != "Native example" || len(parsed.Lines["dns rules"]) != 1 || len(parsed.Lines["rule"]) != 1 {
+		t.Fatal(parsed)
+	}
+}
+
+func TestUINativeModulePanelsAndTaskIndices(t *testing.T) {
+	module := nativeModuleTestSource(t, "panels", moduleObject{
+		"scripts": moduleObject{"generic": []any{
+			moduleObject{"name": "off", "source": "$done();", "disabled": true},
+			moduleObject{"name": "helper", "source": "$done();"},
+		}},
+		"panels": []any{
+			moduleObject{"name": "Static", "title": "Title, text", "content": "One\nTwo", "style": "info"},
+			moduleObject{"name": "Dynamic", "script": "helper", "update_interval": 60},
+			moduleObject{"name": "Disabled", "script": "off", "update_interval": 60},
+		},
+	})
+	prior := nativeModuleTestSource(t, "prior", moduleObject{"scripts": moduleObject{"generic": []any{moduleObject{"name": "prior", "source": "$done();"}}}})
+	disabled := prior
+	disabled.ID, disabled.Enabled = "disabled", false
+	base := moduleObject{"generic": []any{moduleObject{"name": "base", "source": "$done();"}, moduleObject{"name": "base-off", "source": "$done();", "disabled": true}}}
+	profile := func(target option.ModuleOptions) string {
+		return nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"scripts": base, "modules": []option.ModuleOptions{prior, disabled, target}}})
+	}
+	details, err := DescribeProfileModule(profile(module), module.ID)
+	var parsed moduleDescription
+	if err != nil || json.Unmarshal([]byte(details), &parsed) != nil || len(parsed.Panels) != 3 || parsed.Panels[0].Index != -1 || parsed.Panels[1].Index != 4 || parsed.Panels[1].UpdateInterval != 60 {
+		t.Fatal(details, err)
+	}
+	if parsed.Lines["script"][0].Index != 3 || parsed.Lines["script"][1].Index != 4 || !parsed.Lines["script"][0].Disabled || parsed.Lines["script"][1].Disabled || !parsed.Panels[2].Disabled || parsed.Panels[2].Index != 3 || parsed.Panels[1].Disabled {
+		t.Fatal(details)
+	}
+	list, err := DescribeProfileModulePanels(profile(module))
+	var panels []modulePanel
+	if err != nil || json.Unmarshal([]byte(list), &panels) != nil || len(panels) != 3 || panels[1].Index != 4 || panels[1].ModuleID != module.ID || panels[1].Disabled || !panels[2].Disabled || panels[2].Index != 3 {
+		t.Fatal(list, err)
 	}
 	module.Enabled = false
-	expanded, err = effectiveModuleConfig(baseContext(nil), profile())
-	if err != nil || strings.Contains(expanded, `"route"`) || strings.Contains(expanded, "module-direct-2") {
-		t.Fatal(expanded, err)
+	details, err = DescribeProfileModule(profile(module), module.ID)
+	if err != nil || json.Unmarshal([]byte(details), &parsed) != nil || parsed.Panels[1].Index != 4 {
+		t.Fatal(details, err)
+	}
+	list, err = DescribeProfileModulePanels(profile(module))
+	if err != nil || list != "[]" {
+		t.Fatal(list, err)
 	}
 }
 
-func TestUISurgeModuleCommentedProfile(t *testing.T) {
-	const pattern = `^https://example.test/path//asset`
-	content := `// b-box-local-nodes: ["Local"]
-{
-  /* base settings */
-  "outbounds": [` + uiNodeTestNode("Local", "192.0.2.1") + `],
-  "experimental": {
-    "http_rewrite": {"max_body_bytes": 9007199254740993},
-    "modules": [
-      {"id":"on","enabled":true,"content":"[URL Rewrite]\n` + pattern + ` - reject"},
-      {"id":"off","enabled":false,"content":"[URL Rewrite]\n^https://disabled.test/ - reject"}
-    ]
-  }
-}`
-	if err := CheckConfig(content); err != nil {
-		t.Fatal(err)
+func TestUINativeModuleResourcesAreIsolated(t *testing.T) {
+	module := func(id, value string) option.ModuleOptions {
+		return nativeModuleTestSource(t, id, moduleObject{
+			"scripts": moduleObject{
+				"resources": moduleObject{"payload": moduleObject{"data_type": "text", "data": "$done();"}},
+				"generic":   []any{moduleObject{"name": "helper", "resource": "payload"}},
+			},
+			"http_rewrite": moduleObject{
+				"resources": moduleObject{"payload": moduleObject{"data_type": "text", "data": value}},
+				"map_local": []any{moduleObject{"pattern": "^https://" + id + ".test/", "resource": "payload"}},
+			},
+		})
 	}
-	formatted, err := FormatConfig(content)
+	profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{
+		"modules":      []option.ModuleOptions{module("one", "first"), module("two", "second")},
+		"scripts":      moduleObject{"resources": moduleObject{"payload": moduleObject{"data": "$done();"}}, "generic": []any{moduleObject{"name": "base", "resource": "payload"}}},
+		"http_rewrite": moduleObject{"resources": moduleObject{"payload": moduleObject{"data": "base"}}, "map_local": []any{moduleObject{"pattern": "^https://base.test/", "resource": "payload"}}},
+	}})
+	expanded, err := effectiveModuleConfig(baseContext(nil), profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	uiNodeTestLocal(t, formatted.Value, "Local")
-	if !strings.Contains(formatted.Value, `"modules"`) || !strings.Contains(formatted.Value, pattern+` - reject`) || strings.Contains(formatted.Value, `"url_rewrite"`) {
-		t.Fatalf("formatted profile changed module storage: %s", formatted.Value)
-	}
-	ctx := baseContext(nil)
-	expanded, err := effectiveModuleConfig(ctx, formatted.Value)
+	options, err := parseConfig(baseContext(nil), expanded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	options, err := parseConfig(ctx, expanded)
-	if err != nil {
-		t.Fatal(err)
+	scripts, rewrite := options.Experimental.Scripts, options.Experimental.HTTPRewrite
+	if len(scripts.Resources) != 3 || len(rewrite.Resources) != 3 || scripts.Generic[0].Resource != "payload" || scripts.Generic[1].Resource == scripts.Generic[2].Resource || scripts.Generic[1].Resource == rewrite.MapLocal[0].Resource {
+		t.Fatal(expanded)
 	}
-	rewrite := options.Experimental.HTTPRewrite
-	if rewrite.MaxBodyBytes != 9007199254740993 || len(rewrite.URLRewrite) != 1 || rewrite.URLRewrite[0].Pattern != pattern {
-		t.Fatalf("incorrect effective settings: %s", expanded)
-	}
-	if err := CheckConfig(strings.Replace(content, "/* base settings */", "/", 1)); err == nil {
-		t.Fatal("accepted a bare slash outside a string")
+	if rewrite.Resources[rewrite.MapLocal[0].Resource].Data != "first" || rewrite.Resources[rewrite.MapLocal[1].Resource].Data != "second" || rewrite.MapLocal[2].Resource != "payload" {
+		t.Fatal(expanded)
 	}
 }
 
-func TestUISurgeModuleDiagnosticsAndSources(t *testing.T) {
-	source := option.ModuleOptions{URL: "https://example.test/modules/one.sgmodule", Content: "[Rule]\nOR,((DOMAIN,ok.test),(UNSUPPORTED,other)),REJECT\nIP-CIDR,192.0.2.0/24,REJECT,no-resolve\n[Script]\njob = type=generic,script-path=job.js\nother = type=generic,script-path=file:///private.js\n[Host]\na.test = 192.0.2.1"}
+func TestUINativeModuleAttachmentsAndRemotePaths(t *testing.T) {
+	source := nativeModuleTestSource(t, "attachments", moduleObject{
+		"scripts": moduleObject{"generic": []any{moduleObject{"name": "helper", "script_path": "helper.js", "script_update_interval": 60}}},
+		"http_rewrite": moduleObject{
+			"resources": moduleObject{"asset": moduleObject{"data_type": "file", "data": "asset.bin", "update_interval": 60}},
+			"map_local": []any{moduleObject{"pattern": "^https://one.test/", "data_type": "file", "data": "asset.bin"}, moduleObject{"pattern": "^https://two.test/", "resource": "asset"}},
+		},
+	})
+	source.Attachments = map[string]string{"helper.js": base64.StdEncoding.EncodeToString([]byte("$done();")), "asset.bin": base64.StdEncoding.EncodeToString([]byte{0, 255, 128})}
 	parsed := readModule(source)
-	if len(parsed.Lines["ignored"]) != 2 || len(parsed.values["rules"]) != 1 || !parsed.HasScripts || parsed.values["generic"][0].(moduleObject)["script_path"] != "https://example.test/modules/job.js" || len(parsed.values["dns"]) == 0 {
+	if parsed.Error != "" || parsed.values["scripts.generic"][0].(moduleObject)["source"] != "$done();" || parsed.values["http_rewrite.map_local"][0].(moduleObject)["data_type"] != "base64" {
+		t.Fatal(parsed)
+	}
+	source.URL, source.Attachments = "https://example.test/modules/example.bbmd", nil
+	parsed = readModule(source)
+	if parsed.Error != "" || parsed.values["scripts.generic"][0].(moduleObject)["script_path"] != "https://example.test/modules/helper.js" || parsed.values["http_rewrite.map_local"][0].(moduleObject)["data"] != "https://example.test/modules/asset.bin" {
 		t.Fatal(parsed)
 	}
 	source.URL = ""
-	if parsed = readModule(source); len(parsed.values["generic"]) != 0 {
-		t.Fatal("local module read arbitrary profile file")
+	if parsed := readModule(source); parsed.Error == "" || len(parsed.values) != 0 {
+		t.Fatal("local module read arbitrary profile file", parsed)
+	}
+	for _, name := range []string{"../helper.js", "/helper.js", "file:///helper.js"} {
+		source.Attachments = map[string]string{name: base64.StdEncoding.EncodeToString([]byte("$done();"))}
+		if _, _, err := moduleResource(source, name); err == nil {
+			t.Fatal("unsafe attachment path accepted", name)
+		}
 	}
 }
 
-func TestUISurgeModuleHTTPAndRoutePolicies(t *testing.T) {
-	parsed := readModule(option.ModuleOptions{Content: "[Rule]\nURL-REGEX,^https://example.test/,REJECT-DICT\nURL-REGEX,other,DIRECT\nNETWORK-TYPE,wifi,REJECT-NO-DROP\nRULE-SET,https://example.test/rules,REJECT\nRULE-SET,local-rules,REJECT\nDOMAIN,example.test,\"\""})
-	if len(parsed.values["url_rewrite"]) != 1 || len(parsed.values["rules"]) != 2 || len(parsed.Lines["ignored"]) != 3 || parsed.values["rules"][0].(moduleObject)["no_drop"] != true {
-		t.Fatal(parsed)
+func TestUINativeModuleRejectsWholeInvalidContribution(t *testing.T) {
+	for _, extra := range []string{
+		`"version":2`, `"arguments":{"site":"native.test"}`, `"unknown":true`,
+		`"mitm":{"enabled":true,"hosts":["native.test"]}`, `"mitm":{"hosts":["native.test","broken.test/path"]}`,
+		`"dns":{"final":"override"}`, `"dns":{"rules":["DOMAIN,native.test,REJECT"]}`, `"dns":{"servers":[{"type":"imaginary","tag":"dns"}]}`,
+		`"route":{"rules":[{"domain":"native.test","action":"unknown"}]}`, `"route":{"rule_set":[{"type":"local","tag":"set","path":"private.json"}]}`,
+		`"http_rewrite":{"enabled":true}`, `"http_rewrite":{"url_rewrite":["^https://native.test/ - reject"]}`, `"http_rewrite":{"map_local":[{"pattern":"native","resource":"absent"}]}`,
+		`"scripts":{"generic":[{"name":"off","disabled":true,"source":"$done();","timeout_ms":-2}]}`,
+		`"scripts":{"generic":[{"name":"helper","script_path":"helper.js","source":"$done();"}]}`,
+		`"scripts":{"generic":[{"name":"helper","script_path":"helper.js","script_update_interval":-1}]}`,
+		`"panels":[{"name":"Panel","title":"x","icon":"network"}]`, `"panels":[{"name":"Panel","script":"absent"}]`,
+		`"panels":[{"name":"Panel","title":"x","update_interval":60}]`, `"panels":[{"name":"Panel","title":"x","style":"unsupported"}]`,
+	} {
+		t.Run(extra, func(t *testing.T) {
+			version := `"version":1,`
+			if strings.HasPrefix(extra, `"version"`) {
+				version = ""
+			}
+			source := option.ModuleOptions{ID: "invalid", Enabled: true, Content: `{"format":"b-box-module",` + version + `"name":"Invalid",` + extra + `}`, Attachments: map[string]string{"helper.js": "JGRvbmUoKTs="}}
+			parsed := readModule(source)
+			if !parsed.Supported || parsed.Error == "" || parsed.HasScripts || len(parsed.Lines) != 0 || len(parsed.values) != 0 {
+				t.Fatal("invalid module was partially admitted", parsed)
+			}
+			profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"modules": []option.ModuleOptions{source}}})
+			if _, err := effectiveModuleConfig(baseContext(nil), profile); err == nil {
+				t.Fatal("enabled invalid module admitted", profile)
+			}
+			source.Enabled = false
+			profile = nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"modules": []option.ModuleOptions{source}}})
+			if _, err := effectiveModuleConfig(baseContext(nil), profile); err != nil {
+				t.Fatal("disabled invalid module prevented recovery", err)
+			}
+		})
 	}
 }
 
-func TestUISurgeModuleParameterCommentDoesNotActivateScript(t *testing.T) {
-	source := option.ModuleOptions{Content: "#!arguments=prefix://\n[Script]\n{{{prefix}}}helper=type=generic,script-path=helper.js", Attachments: map[string]string{"helper.js": "JGRvbmUoKTs="}}
-	if parsed := readModule(source); !parsed.HasScripts || len(parsed.values["generic"]) != 0 {
-		t.Fatal(parsed)
+func TestUINativeModuleStrictJSON(t *testing.T) {
+	for _, content := range []string{
+		`{"format":"b-box-module","version":1,"version":1}`,
+		`{"format":"b-box-module","version":1} {}`,
+		`{"format":"b-box-module","version":1,/* comment */"name":"x"}`,
+		`{"format":"b-box-module","version":1,"scripts":null}`,
+		`{"format":"b-box-module","version":1,"route":{"rules":null}}`,
+		`{"format":"b-box-module","version":1.0}`,
+	} {
+		parsed := readModule(option.ModuleOptions{Content: content})
+		if parsed.Error == "" || len(parsed.Lines) != 0 {
+			t.Fatal(content, parsed)
+		}
 	}
-	source.Arguments = map[string]string{"prefix": ""}
-	if parsed := readModule(source); len(parsed.values["generic"]) != 1 {
-		t.Fatal(parsed)
+}
+
+func TestUINativeModuleRejectsUnsupportedContentAndArguments(t *testing.T) {
+	for _, content := range []string{"[Rule]\nDOMAIN,example.test,DIRECT", "#!name=Old\n[MITM]\nhostname = *", `{"format":"other-module","version":1}`, `[]`} {
+		source := option.ModuleOptions{ID: "unsupported", Enabled: true, Content: content}
+		parsed := readModule(source)
+		if parsed.Error == "" || parsed.HasScripts || len(parsed.Lines) != 0 || len(parsed.Panels) != 0 {
+			t.Fatal("unsupported module admitted", parsed)
+		}
+		profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"modules": []option.ModuleOptions{source}}})
+		if err := CheckConfig(profile); err == nil {
+			t.Fatal("unsupported module enabled", content)
+		}
+		if _, err := DescribeProfileModulePanels(profile); err == nil {
+			t.Fatal("unsupported module panels admitted", content)
+		}
+	}
+	storage := `{"id":"arguments","content":"{}","arguments":{"site":"example.test"}}`
+	if _, err := DescribeModule(storage); err == nil {
+		t.Fatal("obsolete storage arguments accepted")
+	}
+	profile := `{"experimental":{"modules":[` + storage + `]}}`
+	if err := CheckConfig(profile); err == nil {
+		t.Fatal("obsolete profile arguments accepted")
+	}
+	if _, err := FormatConfig(profile); err == nil {
+		t.Fatal("obsolete profile arguments formatted")
+	}
+}
+
+func TestUINativeModuleNeverCreatesImplicitDirectOutbound(t *testing.T) {
+	source := nativeModuleTestSource(t, "explicit", moduleObject{"route": moduleObject{"rules": []any{moduleObject{"domain": "native.test", "outbound": "DIRECT"}}}})
+	profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"modules": []option.ModuleOptions{source}}})
+	expanded, err := effectiveModuleConfig(baseContext(nil), profile)
+	if err != nil || strings.Contains(expanded, `"outbounds"`) || !strings.Contains(expanded, `"outbound":"DIRECT"`) {
+		t.Fatal(expanded, err)
+	}
+	if err := CheckConfig(profile); err == nil {
+		t.Fatal("undefined outbound admitted")
+	}
+}
+
+func TestUINativeModuleRuleSetAndServerAppendOrder(t *testing.T) {
+	source := nativeModuleTestSource(t, "append", moduleObject{
+		"dns":   moduleObject{"servers": []any{moduleObject{"type": "local", "tag": "module-dns"}}, "rules": []any{moduleObject{"domain": "module.test", "server": "module-dns"}}},
+		"route": moduleObject{"rule_set": []any{moduleObject{"tag": "module-set", "rules": []any{moduleObject{"domain": "module.test"}}}}, "rules": []any{moduleObject{"rule_set": "module-set", "action": "reject"}}},
+	})
+	profile := nativeModuleTestJSON(t, moduleObject{
+		"dns":          moduleObject{"servers": []any{moduleObject{"type": "local", "tag": "base-dns"}}, "rules": []any{moduleObject{"domain": "base.test", "server": "base-dns"}}},
+		"route":        moduleObject{"rule_set": []any{moduleObject{"tag": "base-set", "rules": []any{moduleObject{"domain": "base.test"}}}}, "rules": []any{moduleObject{"rule_set": "base-set", "action": "reject"}}},
+		"experimental": moduleObject{"modules": []option.ModuleOptions{source}},
+	})
+	expanded, err := effectiveModuleConfig(baseContext(nil), profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, err := parseConfig(baseContext(nil), expanded)
+	if err != nil || options.DNS.Servers[0].Tag != "base-dns" || options.DNS.Servers[1].Tag != "module-dns" || options.DNS.Rules[0].DefaultOptions.RouteOptions.Server != "module-dns" || options.Route.RuleSet[0].Tag[0] != "base-set" || options.Route.RuleSet[1].Tag[0] != "module-set" {
+		t.Fatal(expanded, err)
+	}
+	if err := CheckConfig(profile); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUINativeModuleScriptOrdering(t *testing.T) {
+	scripts := func(name string) moduleObject {
+		return moduleObject{
+			"http":    []any{moduleObject{"name": name, "pattern": "^https://example.test/", "phase": "request", "source": "$done();"}},
+			"stream":  []any{moduleObject{"name": name, "type": "websocket", "source": "$done();"}},
+			"cron":    []any{moduleObject{"name": name, "cron": "* * * * *", "source": "$done();"}},
+			"event":   []any{moduleObject{"name": name, "event": "engine-started", "source": "$done();"}},
+			"generic": []any{moduleObject{"name": name, "source": "$done();"}},
+		}
+	}
+	first := nativeModuleTestSource(t, "first", moduleObject{"scripts": scripts("first")})
+	second := nativeModuleTestSource(t, "second", moduleObject{"scripts": scripts("second")})
+	profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"scripts": scripts("base"), "modules": []option.ModuleOptions{first, second}}})
+	expanded, err := effectiveModuleConfig(baseContext(nil), profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, err := parseConfig(baseContext(nil), expanded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := options.Experimental.Scripts
+	for kind, names := range map[string][]string{
+		"http":    {value.HTTP[0].Name, value.HTTP[1].Name, value.HTTP[2].Name},
+		"stream":  {value.Stream[0].Name, value.Stream[1].Name, value.Stream[2].Name},
+		"cron":    {value.Cron[0].Name, value.Cron[1].Name, value.Cron[2].Name},
+		"event":   {value.Event[0].Name, value.Event[1].Name, value.Event[2].Name},
+		"generic": {value.Generic[0].Name, value.Generic[1].Name, value.Generic[2].Name},
+	} {
+		want := []string{"base", "first", "second"}
+		if kind == "http" || kind == "stream" {
+			want = []string{"first", "second", "base"}
+		}
+		if !slices.Equal(names, want) {
+			t.Fatal(kind, names)
+		}
+	}
+	details, err := DescribeProfileModule(profile, "second")
+	var description moduleDescription
+	if err != nil || json.Unmarshal([]byte(details), &description) != nil {
+		t.Fatal(details, err)
+	}
+	for _, line := range description.Lines["script"] {
+		if line.Kind == "cron" || line.Kind == "event" || line.Kind == "generic" {
+			if line.Index != 2 {
+				t.Fatal(details)
+			}
+		}
 	}
 }
