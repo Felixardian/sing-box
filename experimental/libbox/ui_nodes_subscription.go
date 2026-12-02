@@ -446,7 +446,7 @@ func uiApplySubscriptionNodes(current, subscription string, previous []string, r
 		if !uiNodeIsGroup(group) {
 			continue
 		}
-		if len(group.list("outbounds")) == 0 && len(group.list("use")) == 0 {
+		if len(group.list("outbounds")) == 0 {
 			return nil, E.New("group ", group.text("tag"), " would be left without a member")
 		}
 		if selected := group.text("default"); selected != "" && !slices.Contains(group.list("outbounds"), any(selected)) {

@@ -20,10 +20,6 @@ import (
 // a service or invent URL-test results for a group that has not run.
 func GetUIConfigGroups(config string) (OutboundGroupIterator, error) {
 	ctx := baseContext(nil)
-	config, err := expandUIProviders(ctx, config)
-	if err != nil {
-		return nil, err
-	}
 	options, err := parseConfig(ctx, config)
 	if err != nil {
 		return nil, err
@@ -113,10 +109,6 @@ func SelectUIConfigGroup(config, group, tag string) error {
 		return err
 	}
 	ctx := baseContext(nil)
-	config, err := expandUIProviders(ctx, config)
-	if err != nil {
-		return err
-	}
 	options, err := parseConfig(ctx, config)
 	if err != nil {
 		return err
