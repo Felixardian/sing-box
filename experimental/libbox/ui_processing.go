@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/experimental/httpdebug"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
 )
@@ -198,10 +200,54 @@ func (s *CommandServer) activateUIProcessing(prepared *httpdebug.PreparedProcess
 	httpdebug.ActivateProcessing(prepared, dial, instance.UIRootPool(), event)
 	state := &uiProcessingState{prepared: prepared}
 	s.uiProcessingState = state
-	if monitor := instance.Box().Network().InterfaceMonitor(); monitor != nil {
-		callback := uiProcessingNetworkCallback(routes.ctx, prepared.NotifyScriptEvent, instance.Box().Network().DefaultNetworkInterface() == nil)
+	state.unregister = watchUIProcessingNetwork(routes.ctx, instance.Box().Network(), prepared.NotifyScriptEvent)
+}
+
+func watchUIProcessingNetwork(ctx context.Context, network adapter.NetworkManager, notify func(string) error) func() {
+	if name := network.DefaultOptions().BindInterface; !network.AutoDetectInterface() && name != "" {
+		finder := network.InterfaceFinder()
+		callback := uiProcessingBoundNetworkCallback(ctx, notify, name, finder.Interfaces())
+		element := finder.RegisterInterfaceUpdateCallback(callback)
+		return func() { finder.UnregisterInterfaceUpdateCallback(element) }
+	}
+	if monitor := network.InterfaceMonitor(); monitor != nil {
+		callback := uiProcessingNetworkCallback(ctx, notify, network.DefaultNetworkInterface() == nil)
 		element := monitor.RegisterCallback(callback)
-		state.unregister = func() { monitor.UnregisterCallback(element) }
+		return func() { monitor.UnregisterCallback(element) }
+	}
+	return nil
+}
+
+// Match the core's explicit default_interface branch. Finder callbacks can run
+// before the core updates bindInterface, so use the published interfaces rather
+// than reading DefaultNetworkInterface. This source observes interface changes,
+// including loss and return; it does not publish DNS-only updates.
+func uiProcessingBoundNetworkCallback(ctx context.Context, notify func(string) error, name string, interfaces []control.Interface) control.InterfaceUpdateCallback {
+	selected := func(interfaces []control.Interface) *control.Interface {
+		for _, networkInterface := range interfaces {
+			if networkInterface.Name == name && networkInterface.Flags&net.FlagUp != 0 {
+				// Keep the previous publication stable if a finder reuses its slices.
+				networkInterface.HardwareAddr = slices.Clone(networkInterface.HardwareAddr)
+				networkInterface.Addresses = slices.Clone(networkInterface.Addresses)
+				return &networkInterface
+			}
+		}
+		return nil
+	}
+	previous := selected(interfaces)
+	var access sync.Mutex
+	return func(interfaces []control.Interface) {
+		access.Lock()
+		defer access.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		current := selected(interfaces)
+		if !tun.InterfaceChanged(previous, current) {
+			return
+		}
+		previous = current
+		_ = notify(httpdebug.ScriptEventNetworkChanged)
 	}
 }
 

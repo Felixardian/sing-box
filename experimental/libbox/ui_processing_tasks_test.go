@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -12,10 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/daemon"
 	"github.com/sagernet/sing-box/experimental/httpdebug"
 	"github.com/sagernet/sing-box/service/powerreport"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
+	"github.com/sagernet/sing/common/x/list"
 	"github.com/sagernet/sing/service/filemanager"
 )
 
@@ -431,5 +435,188 @@ func TestUIProcessingNetworkEventsStartAfterPublicationAndEndWithLifecycle(t *te
 	callback(&control.Interface{Name: "late", Index: 3}, 0)
 	if len(events) != 4 {
 		t.Fatal("a copied monitor callback escaped its closed service lifecycle")
+	}
+}
+
+func TestUIProcessingBoundNetworkEventsFollowSelectedInterface(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bound := control.Interface{Name: "eth0", Index: 4, MTU: 1500, Flags: net.FlagUp,
+		HardwareAddr: net.HardwareAddr{1, 2, 3, 4, 5, 6}, Addresses: []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24")}}
+	var events []string
+	callback := uiProcessingBoundNetworkCallback(ctx, func(event string) error {
+		events = append(events, event)
+		return nil
+	}, bound.Name, []control.Interface{bound})
+	changed := func(change func(*control.Interface)) control.Interface {
+		value := bound
+		change(&value)
+		return value
+	}
+	for _, test := range []struct {
+		name       string
+		interfaces []control.Interface
+		count      int
+	}{
+		{"unrelated interface returns", []control.Interface{bound, {Name: "wlan0", Index: 8, Flags: net.FlagUp}}, 0},
+		{"unrelated interface changes", []control.Interface{{Name: "wlan0", Index: 9, Flags: net.FlagUp}, bound}, 0},
+		{"unrelated interface disappears", []control.Interface{bound}, 0},
+		{"bound interface down", []control.Interface{changed(func(value *control.Interface) { value.Flags = 0 })}, 1},
+		{"bound interface remains down", []control.Interface{changed(func(value *control.Interface) { value.Flags = 0 })}, 1},
+		{"bound interface disappears while down", nil, 1},
+		{"bound interface returns", []control.Interface{bound}, 2},
+		{"bound interface index changes", []control.Interface{changed(func(value *control.Interface) { value.Index++ })}, 3},
+		{"bound interface MTU changes", []control.Interface{changed(func(value *control.Interface) { value.Index++; value.MTU-- })}, 4},
+		{"bound interface address changes", []control.Interface{changed(func(value *control.Interface) {
+			value.Index++
+			value.MTU--
+			value.Addresses = []netip.Prefix{netip.MustParsePrefix("192.0.2.11/24"), netip.MustParsePrefix("198.51.100.1/24")}
+		})}, 5},
+		{"address order is unchanged network", []control.Interface{changed(func(value *control.Interface) {
+			value.Index++
+			value.MTU--
+			value.Addresses = []netip.Prefix{netip.MustParsePrefix("198.51.100.1/24"), netip.MustParsePrefix("192.0.2.11/24")}
+		})}, 5},
+		{"bound name changes", []control.Interface{changed(func(value *control.Interface) { value.Name = "eth1" })}, 6},
+		{"bound interface restores", []control.Interface{bound}, 7},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			callback(test.interfaces)
+			if len(events) != test.count {
+				t.Fatalf("selected interface event count = %d, want %d", len(events), test.count)
+			}
+		})
+	}
+	// Finders may reuse the publication slices. The callback must still compare
+	// against the previous network rather than the newly mutated slice.
+	bound.Addresses[0] = netip.MustParsePrefix("192.0.2.12/24")
+	callback([]control.Interface{bound})
+	bound.HardwareAddr[0]++
+	callback([]control.Interface{bound})
+	callback([]control.Interface{bound})
+	if len(events) != 9 {
+		t.Fatal("reused interface slices lost changes or repeated an unchanged publication", events)
+	}
+	for _, event := range events {
+		if event != httpdebug.ScriptEventNetworkChanged {
+			t.Fatal("bound interface used a different trigger", event)
+		}
+	}
+	cancel()
+	callback(nil)
+	var replacementEvents []string
+	replacement := uiProcessingBoundNetworkCallback(t.Context(), func(event string) error {
+		replacementEvents = append(replacementEvents, event)
+		return nil
+	}, bound.Name, nil)
+	replacement(nil)
+	replacement([]control.Interface{bound})
+	callback([]control.Interface{bound})
+	if len(events) != 9 || len(replacementEvents) != 1 {
+		t.Fatal("a copied bound callback escaped its old lifecycle or initial absence became an event", events, replacementEvents)
+	}
+}
+
+func TestUIProcessingNetworkWatchUsesCoreSelectionAndUnregisters(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		autoDetect bool
+		bind       string
+		bound      bool
+	}{
+		{"default monitor", false, "", false},
+		{"automatic detection", true, "", false},
+		{"explicit interface", false, "eth0", true},
+		{"automatic detection takes precedence", true, "eth0", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			finder := control.NewDefaultInterfaceFinder()
+			monitor := &uiProcessingNetworkTestMonitor{}
+			network := &uiProcessingNetworkTestManager{autoDetect: test.autoDetect, bind: test.bind, finder: finder, monitor: monitor}
+			var events []string
+			unregister := watchUIProcessingNetwork(ctx, network, func(event string) error {
+				events = append(events, event)
+				return nil
+			})
+			if unregister == nil || (monitor.callbacks.Len() == 0) != test.bound {
+				t.Fatal("script event registration did not follow the core's interface selection")
+			}
+			finder.UpdateInterfaces(nil)
+			finder.UpdateInterfaces([]control.Interface{{Name: "wlan0", Index: 8, Flags: net.FlagUp}})
+			if len(events) != 0 {
+				t.Fatal("initial absence or an unrelated interface generated a bound event", events)
+			}
+			finder.UpdateInterfaces([]control.Interface{{Name: "eth0", Index: 4, Flags: net.FlagUp}})
+			want := 0
+			if test.bound {
+				want = 1
+			}
+			if len(events) != want {
+				t.Fatal("bound publication was not read from the finder", events)
+			}
+			// Repeated valid default-monitor publications include DNS-only changes.
+			monitor.emit(&control.Interface{Name: "wlan0", Index: 8}, 0)
+			monitor.emit(&control.Interface{Name: "wlan0", Index: 8}, 0)
+			if !test.bound {
+				want += 2
+			}
+			if len(events) != want {
+				t.Fatal("default-monitor DNS events were lost or leaked into the bound branch", events)
+			}
+			copied := monitor.callbacks.Array()
+			unregister()
+			finder.UpdateInterfaces(nil)
+			monitor.emit(nil, 0)
+			if monitor.callbacks.Len() != 0 || len(events) != want {
+				t.Fatal("network source kept the removed service listener", events)
+			}
+			cancel()
+			for _, callback := range copied {
+				callback(nil, 0)
+			}
+			if len(events) != want {
+				t.Fatal("copied monitor callbacks escaped the removed service lifecycle", events)
+			}
+		})
+	}
+}
+
+type uiProcessingNetworkTestManager struct {
+	adapter.NetworkManager
+	autoDetect bool
+	bind       string
+	finder     control.InterfaceFinder
+	monitor    *uiProcessingNetworkTestMonitor
+}
+
+func (m *uiProcessingNetworkTestManager) AutoDetectInterface() bool { return m.autoDetect }
+func (m *uiProcessingNetworkTestManager) DefaultOptions() adapter.NetworkOptions {
+	return adapter.NetworkOptions{BindInterface: m.bind}
+}
+func (m *uiProcessingNetworkTestManager) InterfaceFinder() control.InterfaceFinder { return m.finder }
+func (m *uiProcessingNetworkTestManager) InterfaceMonitor() tun.DefaultInterfaceMonitor {
+	return m.monitor
+}
+func (m *uiProcessingNetworkTestManager) DefaultNetworkInterface() *adapter.NetworkInterface {
+	// A finder callback may precede the core's selected-interface publication.
+	return &adapter.NetworkInterface{Interface: control.Interface{Name: "stale-system-default", Index: 99}}
+}
+
+type uiProcessingNetworkTestMonitor struct {
+	tun.DefaultInterfaceMonitor
+	callbacks list.List[tun.DefaultInterfaceUpdateCallback]
+}
+
+func (m *uiProcessingNetworkTestMonitor) RegisterCallback(callback tun.DefaultInterfaceUpdateCallback) *list.Element[tun.DefaultInterfaceUpdateCallback] {
+	return m.callbacks.PushBack(callback)
+}
+func (m *uiProcessingNetworkTestMonitor) UnregisterCallback(element *list.Element[tun.DefaultInterfaceUpdateCallback]) {
+	m.callbacks.Remove(element)
+}
+func (m *uiProcessingNetworkTestMonitor) emit(networkInterface *control.Interface, flags int) {
+	for _, callback := range m.callbacks.Array() {
+		callback(networkInterface, flags)
 	}
 }
