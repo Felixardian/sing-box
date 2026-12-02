@@ -16,11 +16,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 COPIES = (
-    ("sing-tun", "github.com/sagernet/sing-tun", "v0.9.7-0.20261126024559-1a13df1ac21f",
-     "h1:f/7mUXgGb9t+VECBE8fSWxQyE54/FsdA6Wf++kMGoPY=", "sing-tun-android-ingress.patch",
+    ("sing-tun", "github.com/sagernet/sing-tun", "v0.9.7-0.20261130054406-f1dd9d4d8bb9",
+     "h1:K7C057wCkXa4HjAQLlD7uCxWZHNLbCwMl65dlc1635Q=", "sing-tun-android-ingress.patch",
      ("redirect_ingress_discard_value_linux_test.go",)),
-    ("sing-vmess", "github.com/sagernet/sing-vmess", "v0.2.9-0.20261124075649-4acc92a6f6c6",
-     "h1:vyyQcx1p4dVam3oHPbxIUp/bzP1vKmHaidQ42iuRMa4=", "sing-vmess-vision-pointer.patch",
+    ("sing-vmess", "github.com/sagernet/sing-vmess", "v0.2.9-0.20261130040717-f97239c0f17e",
+     "h1:jrWUeEsBpvIs3fSVfXUfLy3UbN0jPfgEqZbpptaLTiA=", "sing-vmess-vision-pointer.patch",
      ("vless/vision_pointer_test.go", "vless/vision_pointer_utls_test.go")),
     ("regexp2", "github.com/dlclark/regexp2/v2", "v2.11.0",
      "h1:z5uRPHav+eTVpoffDSuUP2KPS4f1ONZaPDK73S8HA0w=", "regexp2-cancel.patch",

@@ -121,7 +121,7 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
 diff --git a/redirect_linux.go b/redirect_linux.go
 --- a/redirect_linux.go
 +++ b/redirect_linux.go
-@@ -65,6 +65,6 @@
+@@ -69,6 +69,6 @@
  	androidVPNServiceRuleAccess  sync.Mutex
  	androidVPNServiceRules       []*netlink.Rule
  	androidVPNServiceRulesActive bool

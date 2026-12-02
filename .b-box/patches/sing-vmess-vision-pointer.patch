@@ -1,6 +1,8 @@
+diff --git a/vless/vision.go b/vless/vision.go
+index 87cd030..f428baf 100644
 --- a/vless/vision.go
 +++ b/vless/vision.go
-@@ -21,15 +21,15 @@
+@@ -21,15 +21,15 @@ import (
  	N "github.com/sagernet/sing/common/network"
  )
  
@@ -19,7 +21,7 @@
  	})
  }
  
-@@ -69,7 +69,7 @@
+@@ -69,7 +69,7 @@ func NewVisionConn(conn net.Conn, tlsConn net.Conn, userUUID [16]byte, logger lo
  	var (
  		loaded         bool
  		reflectType    reflect.Type
@@ -28,7 +30,7 @@
  		netConn        net.Conn
  	)
  	for _, tlsCreator := range tlsRegistry {
-@@ -81,14 +81,20 @@
+@@ -81,14 +81,20 @@ func NewVisionConn(conn net.Conn, tlsConn net.Conn, userUUID [16]byte, logger lo
  	if !loaded {
  		return nil, E.New("vision: not a valid supported TLS connection: ", reflect.TypeOf(tlsConn))
  	}
@@ -53,9 +55,11 @@
  		netConn:  netConn,
  		logger:   logger,
  
+diff --git a/vless/vision_utls.go b/vless/vision_utls.go
+index fa6d9c9..725734c 100644
 --- a/vless/vision_utls.go
 +++ b/vless/vision_utls.go
-@@ -13,14 +13,14 @@
+@@ -13,14 +13,14 @@ import (
  )
  
  func init() {
