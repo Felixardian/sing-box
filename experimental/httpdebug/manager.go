@@ -135,6 +135,10 @@ type State struct {
 	StreamScriptsRunning  int    `json:"streamScriptsRunning"`
 	BreakpointRules       int    `json:"breakpointRules"`
 	PausedMessages        int    `json:"pausedMessages"`
+	ThrottleActive        bool   `json:"throttleActive"`
+	ThrottleDownloadKBps  int    `json:"throttleDownloadKBps,omitempty"`
+	ThrottleUploadKBps    int    `json:"throttleUploadKBps,omitempty"`
+	ThrottleLatencyMs     int    `json:"throttleLatencyMs,omitempty"`
 }
 
 func Status() State {
@@ -144,8 +148,9 @@ func Status() State {
 	if engine := Current(); engine != nil {
 		state = engine.captureState()
 	}
-	// Breakpoints belong to the process, not to one engine or recording.
+	// Breakpoints and network throttling belong to the process, not to one engine or recording.
 	state.BreakpointRules, state.PausedMessages = breakpoints.count()
+	state.ThrottleActive, state.ThrottleDownloadKBps, state.ThrottleUploadKBps, state.ThrottleLatencyMs = throttle.state()
 	return state
 }
 

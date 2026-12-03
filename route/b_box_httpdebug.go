@@ -20,6 +20,14 @@ import (
 
 type httpRewriteRouteKey struct{}
 
+func wrapThrottledConn(ctx context.Context, conn net.Conn, m adapter.InboundContext) net.Conn {
+	host := m.Domain
+	if host == "" {
+		host = m.Destination.AddrString()
+	}
+	return httpdebug.WrapThrottledConn(ctx, conn, host)
+}
+
 func debugMetadata(m adapter.InboundContext) httpdebug.Metadata {
 	host := m.Domain
 	if host == "" {
