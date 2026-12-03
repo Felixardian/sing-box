@@ -45,7 +45,7 @@ func (q CaptureQuery) validate(paged bool) error {
 	if q.Filter != "" && q.Filter != "All" && q.Filter != "Captured" && q.Filter != "Active" && q.Filter != "Finished" {
 		return errors.New("invalid capture activity filter")
 	}
-	if q.Sort != "" && q.Sort != "Created" && q.Sort != "Speed" && q.Sort != "Upload" && q.Sort != "Download" {
+	if q.Sort != "" && q.Sort != "Created" && q.Sort != "Duration" && q.Sort != "Status" && q.Sort != "Speed" && q.Sort != "Upload" && q.Sort != "Download" {
 		return errors.New("invalid capture activity sort")
 	}
 	return nil
@@ -59,7 +59,8 @@ func (r *Exchange) searchText() string {
 	}
 	text := strings.ToLower(strings.Join([]string{
 		r.ID, r.Metadata.ConnectionID, r.Request.URL, r.OriginalURL, r.Request.Method,
-		r.Request.Protocol, strconv.Itoa(r.Response.Status), strings.Join(r.Metadata.Packages, ", "),
+		r.Request.Protocol, strconv.Itoa(r.Response.Status), exchangeContentType(r),
+		strings.Join(r.Metadata.Packages, ", "),
 		r.Metadata.Source, r.Metadata.Destination, r.Metadata.Inbound, r.Metadata.Outbound,
 		r.Metadata.Rule, r.Error,
 	}, " "))
@@ -70,8 +71,8 @@ func (r *Exchange) searchText() string {
 }
 
 // lowered returns the query with its parent fields ready for matching words.
-func (q CaptureQuery) lowered(words []string) CaptureQuery {
-	if len(words) == 0 || len(q.Parents) == 0 {
+func (q CaptureQuery) lowered(hasTerms bool) CaptureQuery {
+	if !hasTerms || len(q.Parents) == 0 {
 		return q
 	}
 	parents := make(map[string]string, len(q.Parents))
@@ -83,7 +84,7 @@ func (q CaptureQuery) lowered(words []string) CaptureQuery {
 }
 
 // matches expects a lowered query and runs under the index lock.
-func (q CaptureQuery) matches(r *Exchange, words []string) bool {
+func (q CaptureQuery) matches(r *Exchange, filter captureFilter, now int64) bool {
 	if q.ConnectionID != "" && r.Metadata.ConnectionID != q.ConnectionID {
 		return false
 	}
@@ -91,25 +92,22 @@ func (q CaptureQuery) matches(r *Exchange, words []string) bool {
 	if q.Filter == "Active" && !active || q.Filter == "Finished" && active {
 		return false
 	}
-	if len(words) == 0 {
-		return true
-	}
-	// A word holds no space, so it never spans the record and its parent.
-	text, parent := r.searchText(), q.Parents[r.Metadata.ConnectionID]
-	for _, word := range words {
-		if !strings.Contains(text, word) && !strings.Contains(parent, word) {
-			return false
-		}
-	}
-	return true
+	return filter.matchesMemory(r, q.Parents[r.Metadata.ConnectionID], now)
 }
 
 func captureSupportsHAR(r *Exchange) bool {
 	return !r.DomainOnly && !r.Metadata.RawTCP && strings.HasPrefix(r.Request.Protocol, "HTTP/")
 }
 
-func captureRank(r *Exchange, sort string) int64 {
+func captureRank(r *Exchange, sort string, now int64) int64 {
 	switch sort {
+	case "Duration":
+		if r.Complete {
+			return r.DurationMS
+		}
+		return max(0, now-r.StartedAt)
+	case "Status":
+		return int64(r.Response.Status)
 	case "Speed":
 		return 0 // Request speed is unknown, never the parent connection's rate.
 	case "Upload":
@@ -121,8 +119,8 @@ func captureRank(r *Exchange, sort string) int64 {
 	}
 }
 
-func compareCaptures(a, b *Exchange, sort string) int {
-	ar, br := captureRank(a, sort), captureRank(b, sort)
+func compareCaptures(a, b *Exchange, sort string, now int64) int {
+	ar, br := captureRank(a, sort, now), captureRank(b, sort, now)
 	if ar > br {
 		return -1
 	}
@@ -137,12 +135,17 @@ func compareCaptures(a, b *Exchange, sort string) int {
 type captureHeap struct {
 	items []*Exchange
 	sort  string
+	now   int64
 }
 
-func (h captureHeap) Len() int           { return len(h.items) }
-func (h captureHeap) Less(i, j int) bool { return compareCaptures(h.items[i], h.items[j], h.sort) > 0 }
-func (h captureHeap) Swap(i, j int)      { h.items[i], h.items[j] = h.items[j], h.items[i] }
-func (h *captureHeap) Push(value any)    { h.items = append(h.items, value.(*Exchange)) }
+func (h captureHeap) Len() int { return len(h.items) }
+func (h captureHeap) Less(i, j int) bool {
+	return compareCaptures(h.items[i], h.items[j], h.sort, h.now) > 0
+}
+func (h captureHeap) Swap(i, j int) { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *captureHeap) Push(value any) {
+	h.items = append(h.items, value.(*Exchange))
+}
 func (h *captureHeap) Pop() any {
 	last := len(h.items) - 1
 	value := h.items[last]
@@ -151,12 +154,39 @@ func (h *captureHeap) Pop() any {
 	return value
 }
 
+func (s *Store) filterBodyIDs(q CaptureQuery, filter captureFilter, now int64, harOnly bool) map[string]bool {
+	s.mu.Lock()
+	candidates := make([]string, 0, len(s.order))
+	for _, id := range s.order {
+		r := s.records[id]
+		if harOnly && !captureSupportsHAR(r) {
+			continue
+		}
+		if q.matches(r, filter, now) && filter.canPossiblyMatchBody(r) {
+			candidates = append(candidates, id)
+		}
+	}
+	s.mu.Unlock()
+	matched := make(map[string]bool, len(candidates))
+	for _, id := range candidates {
+		if s.matchesBodyTerms(id, filter.bodyTerms) {
+			matched[id] = true
+		}
+	}
+	return matched
+}
+
 func (s *Store) Query(q CaptureQuery) (QueryPage, error) {
 	if err := q.validate(true); err != nil {
 		return QueryPage{}, err
 	}
-	words := strings.Fields(strings.ToLower(q.Query))
-	q = q.lowered(words)
+	filter := parseCaptureFilter(q.Query)
+	q = q.lowered(!filter.empty())
+	now := time.Now().UnixMilli()
+	var bodyMatched map[string]bool
+	if filter.needsBody() {
+		bodyMatched = s.filterBodyIDs(q, filter, now, false)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	page := QueryPage{
@@ -167,11 +197,14 @@ func (s *Store) Query(q CaptureQuery) (QueryPage, error) {
 		CapturedTotal: len(s.records),
 	}
 	end := q.Offset + q.Limit
-	selected := &captureHeap{items: make([]*Exchange, 0, min(end, len(s.records))), sort: q.Sort}
+	selected := &captureHeap{items: make([]*Exchange, 0, min(end, len(s.records))), sort: q.Sort, now: now}
 	represented := make(map[string]bool)
 	for _, id := range s.order {
+		if bodyMatched != nil && !bodyMatched[id] {
+			continue
+		}
 		r := s.records[id]
-		if !q.matches(r, words) {
+		if !q.matches(r, filter, now) {
 			continue
 		}
 		page.Total++
@@ -183,18 +216,17 @@ func (s *Store) Query(q CaptureQuery) (QueryPage, error) {
 		}
 		if selected.Len() < end {
 			heap.Push(selected, r)
-		} else if compareCaptures(r, selected.items[0], q.Sort) < 0 {
+		} else if compareCaptures(r, selected.items[0], q.Sort, now) < 0 {
 			selected.items[0] = r
 			heap.Fix(selected, 0)
 		}
 	}
-	slices.SortFunc(selected.items, func(a, b *Exchange) int { return compareCaptures(a, b, q.Sort) })
+	slices.SortFunc(selected.items, func(a, b *Exchange) int { return compareCaptures(a, b, q.Sort, now) })
 	page.HasMore = page.Total > end
 	for id := range represented {
 		page.Represented = append(page.Represented, id)
 	}
 	slices.Sort(page.Represented)
-	now := time.Now().UnixMilli()
 	for _, r := range selected.items[min(q.Offset, len(selected.items)):] {
 		summary := captureSummary(r, now)
 		encoded, err := json.Marshal(summary)
@@ -219,18 +251,26 @@ func (s *Store) SelectHAR(q CaptureQuery) ([]string, error) {
 	if err := q.validate(false); err != nil {
 		return nil, err
 	}
-	words := strings.Fields(strings.ToLower(q.Query))
-	q = q.lowered(words)
+	filter := parseCaptureFilter(q.Query)
+	q = q.lowered(!filter.empty())
+	now := time.Now().UnixMilli()
+	var bodyMatched map[string]bool
+	if filter.needsBody() {
+		bodyMatched = s.filterBodyIDs(q, filter, now, true)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	selected := make([]*Exchange, 0)
 	for _, id := range s.order {
+		if bodyMatched != nil && !bodyMatched[id] {
+			continue
+		}
 		r := s.records[id]
-		if captureSupportsHAR(r) && q.matches(r, words) {
+		if captureSupportsHAR(r) && q.matches(r, filter, now) {
 			selected = append(selected, r)
 		}
 	}
-	slices.SortFunc(selected, func(a, b *Exchange) int { return compareCaptures(a, b, q.Sort) })
+	slices.SortFunc(selected, func(a, b *Exchange) int { return compareCaptures(a, b, q.Sort, now) })
 	ids := make([]string, 0, len(selected))
 	for _, r := range selected {
 		ids = append(ids, r.ID)
@@ -262,7 +302,8 @@ func captureSummary(r *Exchange, now int64) Summary {
 	}
 	return Summary{ID: r.ID, ConnectionID: r.Metadata.ConnectionID,
 		StartedAt: r.StartedAt, DurationMS: duration, Complete: r.Complete,
-		Method: r.Request.Method, URL: r.Request.URL, OriginalURL: r.OriginalURL, Protocol: r.Request.Protocol, Status: r.Response.Status,
+		Method: r.Request.Method, URL: r.Request.URL, OriginalURL: r.OriginalURL, Protocol: r.Request.Protocol,
+		Status: r.Response.Status, ContentType: exchangeContentType(r),
 		Packages: slices.Clone(r.Metadata.Packages), Source: r.Metadata.Source, Destination: r.Metadata.Destination,
 		Inbound: r.Metadata.Inbound, Outbound: r.Metadata.Outbound, Rule: r.Metadata.Rule,
 		Bytes: r.Request.BodyBytes + r.Response.BodyBytes, RequestBytes: r.Request.BodyBytes, ResponseBytes: r.Response.BodyBytes,

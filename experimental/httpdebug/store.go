@@ -88,6 +88,7 @@ type Summary struct {
 	OriginalURL   string   `json:"originalUrl,omitempty"`
 	Protocol      string   `json:"protocol"`
 	Status        int      `json:"status"`
+	ContentType   string   `json:"contentType,omitempty"`
 	Packages      []string `json:"packages"`
 	Source        string   `json:"source"`
 	Destination   string   `json:"destination"`

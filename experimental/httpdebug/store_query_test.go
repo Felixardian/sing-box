@@ -2,6 +2,7 @@ package httpdebug
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -167,4 +168,111 @@ func TestCaptureQueryRacesWithRecordingAndClear(t *testing.T) {
 		store.Clear()
 	}
 	workers.Wait()
+}
+
+func TestCaptureQueryStructuredFiltersHeadersBodyAndSorting(t *testing.T) {
+	store, baseReq := bodyTestStore(t)
+
+	// 1. Fast GET 200 JSON with gzipped response body and custom header.
+	req1 := baseReq.Clone(baseReq.Context())
+	req1.Method = http.MethodGet
+	req1.URL, _ = baseReq.URL.Parse("https://api.example.test/v1/items")
+	req1.Header = http.Header{"X-Trace-Id": {"trace-alpha-99"}}
+	id1 := store.begin(Metadata{Host: "api.example.test", Destination: "api.example.test:443"}, req1, 4096)
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write([]byte(`{"message":"Hello Compressed World","ok":true}`))
+	_ = gzw.Close()
+	store.response(id1, &http.Response{
+		StatusCode: 200,
+		Proto:      "HTTP/2.0",
+		Header: http.Header{
+			"Content-Type":     {"application/json; charset=utf-8"},
+			"Content-Encoding": {"gzip"},
+			"X-Server":         {"edge-01"},
+		},
+	})
+	store.appendBody(id1, true, gzBuf.Bytes())
+	store.finish(id1)
+
+	// 2. Slow POST 502 HTML with request body and error header.
+	req2 := baseReq.Clone(baseReq.Context())
+	req2.Method = http.MethodPost
+	req2.URL, _ = baseReq.URL.Parse("https://checkout.shop.test/pay")
+	req2.Header = http.Header{"Content-Type": {"application/x-www-form-urlencoded"}, "Authorization": {"Bearer secret-xyz"}}
+	id2 := store.begin(Metadata{Host: "checkout.shop.test", Destination: "checkout.shop.test:443", Source: "192.0.2.1:54321"}, req2, 4096)
+	store.appendBody(id2, false, []byte("order=42&note=urgent+retry"))
+	store.response(id2, &http.Response{
+		StatusCode: 502,
+		Proto:      "HTTP/1.1",
+		Header:     http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+	})
+	store.appendBody(id2, true, []byte("<html>Bad Gateway</html>"))
+	store.finish(id2)
+
+	// 3. Medium DELETE 404 SSE.
+	req3 := baseReq.Clone(baseReq.Context())
+	req3.Method = http.MethodDelete
+	req3.URL, _ = baseReq.URL.Parse("https://events.example.test/stream")
+	id3 := store.begin(Metadata{Host: "events.example.test", Destination: "events.example.test:443"}, req3, 4096)
+	store.response(id3, &http.Response{
+		StatusCode: 404,
+		Proto:      "HTTP/2.0",
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+	})
+	store.finish(id3)
+
+	store.mu.Lock()
+	store.records[id1].DurationMS = 45
+	store.records[id2].DurationMS = 1250
+	store.records[id3].DurationMS = 300
+	store.mu.Unlock()
+
+	assertIDs := func(name string, q CaptureQuery, want []string) {
+		t.Helper()
+		q.Limit = 20
+		page, err := store.Query(q)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if !slices.Equal(page.IDs, want) {
+			t.Fatalf("%s: got IDs %v, want %v", name, page.IDs, want)
+		}
+	}
+
+	assertIDs("method single", CaptureQuery{Query: "method:post"}, []string{id2})
+	assertIDs("method csv", CaptureQuery{Query: "method:get,delete", Sort: "Duration"}, []string{id3, id1})
+	assertIDs("status 2xx", CaptureQuery{Query: "status:2xx"}, []string{id1})
+	assertIDs("status err", CaptureQuery{Query: "status:err", Sort: "Status"}, []string{id2, id3})
+	assertIDs("status range", CaptureQuery{Query: "status:400-505", Sort: "Status"}, []string{id2, id3})
+	assertIDs("status negated", CaptureQuery{Query: "-status:200", Sort: "Status"}, []string{id2, id3})
+	assertIDs("type json", CaptureQuery{Query: "type:json"}, []string{id1})
+	assertIDs("type sse", CaptureQuery{Query: "type:sse"}, []string{id3})
+	assertIDs("type html,json", CaptureQuery{Query: "type:html,json", Sort: "Duration"}, []string{id2, id1})
+	assertIDs("host filter", CaptureQuery{Query: "host:shop.test"}, []string{id2})
+	assertIDs("header name", CaptureQuery{Query: "header:authorization"}, []string{id2})
+	assertIDs("header name=value", CaptureQuery{Query: "header:x-trace-id=alpha-99"}, []string{id1})
+	assertIDs("header response", CaptureQuery{Query: "header:x-server:edge-01"}, []string{id1})
+	assertIDs("min-ms", CaptureQuery{Query: "min-ms:200", Sort: "Duration"}, []string{id2, id3})
+	assertIDs("duration gt", CaptureQuery{Query: "duration:>1s"}, []string{id2})
+	assertIDs("size min-bytes", CaptureQuery{Query: "min-bytes:40", Sort: "Duration"}, []string{id2, id1})
+	assertIDs("body gzip decoded quoted", CaptureQuery{Query: `body:"compressed world"`}, []string{id1})
+	assertIDs("reqbody only", CaptureQuery{Query: "reqbody:urgent+retry"}, []string{id2})
+	assertIDs("resbody only", CaptureQuery{Query: `resbody:"bad gateway"`}, []string{id2})
+	assertIDs("negated body", CaptureQuery{Query: "-body:gateway", Sort: "Duration"}, []string{id3, id1})
+	assertIDs("colon free word compatibility", CaptureQuery{Query: "192.0.2.1:54321"}, []string{id2})
+	assertIDs("sort duration", CaptureQuery{Sort: "Duration"}, []string{id2, id3, id1})
+	assertIDs("sort status", CaptureQuery{Sort: "Status"}, []string{id2, id3, id1})
+
+	// Summary exposes normalized Content-Type.
+	page, err := store.Query(CaptureQuery{Limit: 10, Query: "type:json"})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ContentType != "application/json" {
+		t.Fatalf("expected application/json contentType in summary: %+v err=%v", page.Items, err)
+	}
+
+	// SelectHAR respects structured body and header filters.
+	harIDs, err := store.SelectHAR(CaptureQuery{Query: `header:x-trace-id=alpha resbody:"compressed world"`})
+	if err != nil || !slices.Equal(harIDs, []string{id1}) {
+		t.Fatalf("SelectHAR failed for structured body/header query: %v err=%v", harIDs, err)
+	}
 }
