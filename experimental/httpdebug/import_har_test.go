@@ -185,8 +185,15 @@ func TestStoreExportImportHARRoundTripWithGzipAndTimings(t *testing.T) {
 	})
 	src.appendBody(id, true, gzBuf.Bytes())
 	src.bodyComplete(id, true)
-	src.setTimings(id, &ExchangeTimings{DNSMS: 4, ConnectMS: 12, TLSMS: 18, SendMS: 1, WaitMS: 22, ReceiveMS: 3}, time.Time{})
+	src.setTimings(id, &ExchangeTimings{DNSMS: 4, ConnectMS: 12, TLSMS: 18, SendMS: 1, WaitMS: 22, ReceiveMS: 3}, time.Now().Add(-5*time.Millisecond))
 	src.finish(id)
+	srcDetail, err := src.Detail(id)
+	if err != nil {
+		t.Fatalf("Detail src: %v", err)
+	}
+	if srcDetail.Timings == nil || srcDetail.Timings.ReceiveMS < 5 {
+		t.Fatalf("expected non-zero src ReceiveMS, got %+v", srcDetail.Timings)
+	}
 
 	var exported bytes.Buffer
 	if err := src.WriteHAR(&exported, ""); err != nil {
@@ -223,8 +230,8 @@ func TestStoreExportImportHARRoundTripWithGzipAndTimings(t *testing.T) {
 	if !hasHeaderFold(detail.Response.Headers, "Content-Encoding") {
 		t.Fatalf("expected Content-Encoding preserved when _rawBody is present")
 	}
-	if detail.Timings == nil || detail.Timings.DNSMS != 4 || detail.Timings.ConnectMS != 12 || detail.Timings.TLSMS != 18 || detail.Timings.ReceiveMS != 3 {
-		t.Fatalf("expected exact _bBox timings preserved, got %+v", detail.Timings)
+	if detail.Timings == nil || *detail.Timings != *srcDetail.Timings {
+		t.Fatalf("expected exact _bBox timings %+v preserved, got %+v", srcDetail.Timings, detail.Timings)
 	}
 	if detail.Metadata.Outbound != "direct" {
 		t.Fatalf("expected _bBox metadata preserved, got %+v", detail.Metadata)
