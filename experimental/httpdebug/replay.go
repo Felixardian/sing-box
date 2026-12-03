@@ -70,12 +70,42 @@ func (s *Store) Replay(ctx context.Context, id, optionsJSON string, dial Rewrite
 	if limit == 0 {
 		limit = DefaultBodyLimit
 	}
-	result := ReplayResult{ID: s.begin(replayMetadata(request.URL), request, limit)}
+	return s.executeReplay(ctx, request, limit, "Replay",
+		"Replay of request "+id+" through sing-box routing; rewrites, scripts and breakpoints are not applied",
+		notes, dial, roots)
+}
+
+// Compose sends a standalone HTTP request through dial without requiring a
+// prior captured record, recording the resulting exchange in the store.
+func (s *Store) Compose(ctx context.Context, optionsJSON string, dial RewriteDialFunc, roots *x509.CertPool) (ReplayResult, error) {
+	var options ReplayOptions
+	decoder := json.NewDecoder(strings.NewReader(optionsJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&options); err != nil {
+		return ReplayResult{}, err
+	}
+	request, notes, err := composeRequest(ctx, options)
+	if err != nil {
+		return ReplayResult{}, err
+	}
+	limit := int64(DefaultBodyLimit)
+	if engine := Current(); engine != nil {
+		if config := engine.recording.Load(); config != nil && config.BodyLimit != 0 {
+			limit = config.BodyLimit
+		}
+	}
+	return s.executeReplay(ctx, request, limit, "Composer",
+		"Composed request sent through sing-box routing; rewrites, scripts and breakpoints are not applied",
+		notes, dial, roots)
+}
+
+func (s *Store) executeReplay(ctx context.Context, request *http.Request, limit int64, captureSource, leadNote string, notes []string, dial RewriteDialFunc, roots *x509.CertPool) (ReplayResult, error) {
+	result := ReplayResult{ID: s.begin(replayMetadata(request.URL, captureSource), request, limit)}
 	if result.ID == "" {
 		return ReplayResult{}, errors.New("could not create the replay record")
 	}
 	defer s.finish(result.ID)
-	s.addNote(result.ID, "Replay of request "+id+" through sing-box routing; rewrites, scripts and breakpoints are not applied")
+	s.addNote(result.ID, leadNote)
 	for _, note := range notes {
 		s.addNote(result.ID, note)
 	}
@@ -253,9 +283,117 @@ func (d *bodySnapshot) replayRequest(ctx context.Context, options ReplayOptions)
 	return request, notes, nil
 }
 
-func replayMetadata(target *url.URL) Metadata {
+func composeRequest(ctx context.Context, options ReplayOptions) (*http.Request, []string, error) {
+	method := http.MethodGet
+	if options.Method != nil {
+		method = strings.ToUpper(strings.TrimSpace(*options.Method))
+		if method == "" {
+			return nil, nil, errors.New("compose needs a valid HTTP method")
+		}
+	}
+	address := ""
+	if options.URL != nil {
+		address = strings.TrimSpace(*options.URL)
+	}
+	target, err := parseRewriteURL(address)
+	if err != nil {
+		return nil, nil, errors.New("compose needs an absolute HTTP(S) URL without credentials or a fragment")
+	}
+	var headers []Header
+	if options.Headers != nil {
+		headers = *options.Headers
+	}
+	if err = validMessageHeaders(headers); err != nil {
+		return nil, nil, err
+	}
+	var body io.Reader = http.NoBody
+	var length int64
+	hasBody := false
+	if options.Body != nil {
+		data, err := base64.StdEncoding.DecodeString(*options.Body)
+		if err != nil {
+			return nil, nil, errors.New("invalid Base64 body")
+		}
+		if len(data) > replayBodyLimit {
+			return nil, nil, fmt.Errorf("a request body is limited to %d bytes", replayBodyLimit)
+		}
+		if len(data) > 0 {
+			body, length, hasBody = bytes.NewReader(data), int64(len(data)), true
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target.String(), body)
+	if err != nil {
+		return nil, nil, err
+	}
+	request.ContentLength, request.GetBody = length, nil
+	if length == 0 {
+		request.Body = http.NoBody
+	} else {
+		request.Header.Set("Content-Length", strconv.FormatInt(length, 10))
+	}
+	connectionHopByHop := make(map[string]struct{})
+	for _, header := range headers {
+		if !strings.EqualFold(header.Name, "Connection") {
+			continue
+		}
+		for _, token := range strings.Split(header.Value, ",") {
+			if name := http.CanonicalHeaderKey(strings.TrimSpace(token)); name != "" {
+				connectionHopByHop[name] = struct{}{}
+			}
+		}
+	}
+	var notes []string
+	removedEncoding := false
+	removedIntegrity := false
+	for _, header := range headers {
+		name := http.CanonicalHeaderKey(header.Name)
+		if _, isHopByHop := connectionHopByHop[name]; isHopByHop && name != "Host" && name != "Upgrade" {
+			continue
+		}
+		switch name {
+		case "Host":
+			if value := strings.TrimSpace(header.Value); value != "" {
+				request.Host = value
+			}
+		case "Upgrade":
+			return nil, nil, errors.New("a protocol upgrade request cannot be sent")
+		case "Content-Length", "Transfer-Encoding", "Trailer", "Connection", "Proxy-Connection", "Keep-Alive":
+			// Framing and hop-by-hop fields are managed by the transport.
+		case "Te":
+			if strings.EqualFold(strings.TrimSpace(header.Value), "trailers") {
+				request.Header.Add(name, header.Value)
+			}
+		case "Content-Encoding":
+			if hasBody {
+				if !removedEncoding {
+					removedEncoding = true
+					notes = append(notes, "Content-Encoding removed: the request body is sent as entered")
+				}
+			} else {
+				request.Header.Add(name, header.Value)
+			}
+		case "Content-Md5", "Digest", "Content-Digest", "Repr-Digest", "Content-Range":
+			if hasBody {
+				if !removedIntegrity {
+					removedIntegrity = true
+					notes = append(notes, "Body digest/range headers removed: the request body is sent as entered")
+				}
+			} else {
+				request.Header.Add(name, header.Value)
+			}
+		default:
+			request.Header.Add(name, header.Value)
+		}
+	}
+	if err = validRewriteRequest(request); err != nil {
+		return nil, nil, errors.New("compose needs a valid method, URL and Host")
+	}
+	return request, notes, nil
+}
+
+func replayMetadata(target *url.URL, captureSource string) Metadata {
 	host, port := normalizeHost(target.Hostname()), target.Port()
-	metadata := Metadata{Host: host, Protocol: "http", Inbound: replayInbound, UID: -1, Packages: []string{}, CaptureSource: "Replay"}
+	metadata := Metadata{Host: host, Protocol: "http", Inbound: replayInbound, UID: -1, Packages: []string{}, CaptureSource: captureSource}
 	if target.Scheme == "https" {
 		metadata.Protocol, metadata.TLS = "tls", &TLSMetadata{ServerName: host}
 	}

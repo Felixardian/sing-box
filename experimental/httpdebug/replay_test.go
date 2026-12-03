@@ -283,3 +283,95 @@ func TestReplayInheritsMITMServerVerification(t *testing.T) {
 		t.Fatalf("replay did not inherit MITM SkipServerCertVerify: %+v %v", result, err)
 	}
 }
+
+func TestComposeSendsStandaloneRequestAndRecordsExchange(t *testing.T) {
+	_, requests, dial, dialed := replayOrigin(t)
+	_, store := testEngine(t, Config{})
+
+	// Default method is GET with no prior capture record required.
+	result, err := store.Compose(context.Background(), `{"url":"http://compose.test/ping?a=1"}`, dial, nil)
+	if err != nil || result.ID == "" || result.Status != http.StatusAccepted || result.Error != "" {
+		t.Fatalf("compose GET result: %+v %v", result, err)
+	}
+	if got := <-requests; got != (replaySeen{"GET", "/ping?a=1", "compose.test", "", "", "", "", ""}) {
+		t.Fatalf("server did not receive composed GET: %+v", got)
+	}
+	if len(*dialed) != 1 || (*dialed)[0] != "compose.test:80" {
+		t.Fatalf("compose destination: %v", *dialed)
+	}
+	waitComplete(t, store, 1)
+	d, err := store.detailWithBodies(result.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Metadata.Inbound != "b-box-replay" || d.Metadata.CaptureSource != "Composer" || d.Metadata.Destination != "compose.test:80" ||
+		d.Request.Method != "GET" || d.Request.URL != "http://compose.test/ping?a=1" || d.Response.Status != http.StatusAccepted ||
+		string(d.ResponseBody) != "reply:" || d.Timings == nil {
+		t.Fatalf("composed GET record: %+v", d.Exchange)
+	}
+
+	// Custom method, Host, headers, body, and hop-by-hop/encoding sanitization.
+	opts, _ := json.Marshal(map[string]any{
+		"method": "post",
+		"url":    "http://api.compose.test:8080/items",
+		"headers": []Header{
+			{Name: "Host", Value: "vhost.compose.test"},
+			{Name: "X-A", Value: "9"},
+			{Name: "Connection", Value: "X-Drop-Me"},
+			{Name: "X-Drop-Me", Value: "secret"},
+			{Name: "Content-Encoding", Value: "gzip"},
+			{Name: "Content-Length", Value: "999"},
+		},
+		"body": base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`)),
+	})
+	result, err = store.Compose(context.Background(), string(opts), dial, nil)
+	if err != nil || result.Status != http.StatusAccepted || result.Error != "" {
+		t.Fatalf("compose POST result: %+v %v", result, err)
+	}
+	if got := <-requests; got != (replaySeen{"POST", "/items", "vhost.compose.test", "", "9", "", `{"ok":true}`, "11"}) {
+		t.Fatalf("server did not receive composed POST: %+v", got)
+	}
+	if (*dialed)[1] != "api.compose.test:8080" {
+		t.Fatalf("compose POST destination: %v", *dialed)
+	}
+	waitComplete(t, store, 2)
+	d, err = store.detailWithBodies(result.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Request.Method != "POST" || string(d.RequestBody) != `{"ok":true}` || !strings.Contains(d.Note, "Content-Encoding removed") {
+		t.Fatalf("composed POST record: %+v", d.Exchange)
+	}
+
+	// A failed composed request still records the error and returns the record ID.
+	failing := func(context.Context, string) (net.Conn, error) { return nil, errors.New("route blocked") }
+	result, err = store.Compose(context.Background(), `{"url":"http://compose.test/fail"}`, failing, nil)
+	if err != nil || result.ID == "" || !strings.Contains(result.Error, "route blocked") || result.Status != 0 {
+		t.Fatalf("failed compose result: %+v %v", result, err)
+	}
+	items := waitComplete(t, store, 3)
+	if items[0].ID != result.ID || !strings.Contains(items[0].Error, "route blocked") {
+		t.Fatalf("failed compose record: %+v", items[0])
+	}
+}
+
+func TestComposeRejectsInvalidOptions(t *testing.T) {
+	_, _, dial, dialed := replayOrigin(t)
+	_, store := testEngine(t, Config{})
+	for name, body := range map[string]string{
+		"missing url":    `{}`,
+		"relative url":   `{"url":"/only-path"}`,
+		"empty method":   `{"method":"  ","url":"http://compose.test/a"}`,
+		"connect method": `{"method":"CONNECT","url":"http://compose.test/a"}`,
+		"upgrade header": `{"url":"http://compose.test/a","headers":[{"name":"Upgrade","value":"websocket"}]}`,
+		"invalid base64": `{"url":"http://compose.test/a","body":"***"}`,
+		"unknown field":  `{"url":"http://compose.test/a","follow":true}`,
+	} {
+		if result, err := store.Compose(context.Background(), body, dial, nil); err == nil {
+			t.Fatalf("%s was accepted: %+v", name, result)
+		}
+	}
+	if len(*dialed) != 0 || len(store.Page(0, "").Items) != 0 {
+		t.Fatal("a rejected compose request dialed or left a record")
+	}
+}

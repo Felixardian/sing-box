@@ -120,6 +120,25 @@ func (t *UICaptureReplayTask) Replay(id, optionsJSON string) (string, error) {
 	return captureJSON(result)
 }
 
+// Compose sends a standalone HTTP request without a prior captured record.
+func (t *UICaptureReplayTask) Compose(optionsJSON string) (string, error) {
+	if t == nil || !t.used.CompareAndSwap(false, true) {
+		return "", errors.New("request replay task has already been used")
+	}
+	if err := t.ctx.Err(); err != nil {
+		return "", err
+	}
+	store, err := httpdebug.Saved()
+	if err != nil {
+		return "", err
+	}
+	result, err := store.Compose(t.ctx, optionsJSON, t.dial, t.roots)
+	if err != nil {
+		return "", err
+	}
+	return captureJSON(result)
+}
+
 func (t *UICaptureReplayTask) Close() {
 	if t == nil {
 		return

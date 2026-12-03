@@ -37,6 +37,22 @@ func TestUICaptureReplayTaskIsSingleUseAndCancellable(t *testing.T) {
 	}
 }
 
+func TestUICaptureReplayTaskComposeIsSingleUseAndCancellable(t *testing.T) {
+	task := newUICaptureReplayTask(func() bool { return true },
+		func(context.Context, net.Conn, M.Socksaddr, func(error)) { t.Error("an invalid compose request was routed") }, nil)
+	if _, err := task.Compose(`{"url":"/relative"}`); err == nil {
+		t.Fatal("an invalid compose request succeeded")
+	}
+	if _, err := task.Compose(`{"url":"http://example.test"}`); err == nil || err.Error() != "request replay task has already been used" {
+		t.Fatalf("a compose task was reused: %v", err)
+	}
+	closed := newUICaptureReplayTask(func() bool { return true }, nil, nil)
+	closed.Close()
+	if _, err := closed.Compose(`{"url":"http://example.test"}`); err != context.Canceled {
+		t.Fatalf("a closed compose task started: %v", err)
+	}
+}
+
 func TestUICaptureReplayServiceCloseWaitsForRouting(t *testing.T) {
 	server := &CommandServer{StartedService: daemon.NewStartedService(daemon.ServiceOptions{
 		Context: context.Background(), LogMaxLines: 32,
