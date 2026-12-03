@@ -122,13 +122,31 @@ type Metadata struct {
 
 // Versions and ALPN are the negotiated values on each side, not estimates.
 type TLSMetadata struct {
-	ServerName          string  `json:"serverName"`
-	ClientVersion       string  `json:"clientVersion"`
-	UpstreamVersion     string  `json:"upstreamVersion"`
-	ALPN                string  `json:"alpn"`
-	UpstreamALPN        *string `json:"upstreamALPN,omitempty"`
-	UpstreamCertificate string  `json:"upstreamCertificate"`
-	UpstreamServerName  string  `json:"upstreamServerName,omitempty"`
+	ServerName              string               `json:"serverName"`
+	ClientVersion           string               `json:"clientVersion"`
+	ClientCipherSuite       string               `json:"clientCipherSuite,omitempty"`
+	UpstreamVersion         string               `json:"upstreamVersion"`
+	UpstreamCipherSuite     string               `json:"upstreamCipherSuite,omitempty"`
+	ALPN                    string               `json:"alpn"`
+	UpstreamALPN            *string              `json:"upstreamALPN,omitempty"`
+	UpstreamCertificate     string               `json:"upstreamCertificate"`
+	UpstreamCertificateInfo *CertificateMetadata `json:"upstreamCertificateInfo,omitempty"`
+	UpstreamServerName      string               `json:"upstreamServerName,omitempty"`
+}
+
+// CertificateMetadata stores parsed fields of the upstream leaf certificate.
+type CertificateMetadata struct {
+	Subject            string   `json:"subject,omitempty"`
+	Issuer             string   `json:"issuer,omitempty"`
+	SerialNumber       string   `json:"serialNumber,omitempty"`
+	NotBefore          int64    `json:"notBefore,omitempty"`
+	NotAfter           int64    `json:"notAfter,omitempty"`
+	DNSNames           []string `json:"dnsNames,omitempty"`
+	IPAddresses        []string `json:"ipAddresses,omitempty"`
+	SignatureAlgorithm string   `json:"signatureAlgorithm,omitempty"`
+	PublicKeyAlgorithm string   `json:"publicKeyAlgorithm,omitempty"`
+	IsCA               bool     `json:"isCA,omitempty"`
+	ChainLength        int      `json:"chainLength,omitempty"`
 }
 
 type SocketMetadata struct {

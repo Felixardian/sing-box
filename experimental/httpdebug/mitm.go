@@ -3,10 +3,8 @@ package httpdebug
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -193,12 +191,13 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 	}
 	clientState := client.ConnectionState()
 	metadata.RawTCP = e.mitm != nil && e.mitm.TCP && clientState.NegotiatedProtocol != "h2" && clientState.NegotiatedProtocol != "http/1.1"
-	metadata.TLS = &TLSMetadata{ServerName: metadata.Host, ClientVersion: tlsVersion(clientState.Version),
-		UpstreamVersion: tlsVersion(upstreamState.Version), ALPN: clientState.NegotiatedProtocol, UpstreamALPN: &upstreamState.NegotiatedProtocol}
-	if len(upstreamState.PeerCertificates) > 0 {
-		fingerprint := sha256.Sum256(upstreamState.PeerCertificates[0].Raw)
-		metadata.TLS.UpstreamCertificate = hex.EncodeToString(fingerprint[:])
+	metadata.TLS = &TLSMetadata{
+		ServerName:        metadata.Host,
+		ClientVersion:     tlsVersion(clientState.Version),
+		ClientCipherSuite: tlsCipherSuite(clientState.CipherSuite),
+		ALPN:              clientState.NegotiatedProtocol,
 	}
+	populateUpstreamTLS(metadata.TLS, upstreamState)
 	e.plaintextConnections.Add(1)
 	var downstream net.Conn = client
 	if metadata.RawTCP && clientState.NegotiatedProtocol == "" {

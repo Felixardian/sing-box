@@ -4,10 +4,8 @@ package httpdebug
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -152,7 +150,12 @@ func (e *Engine) serveQUIC(ctx context.Context, socket *http3Socket, metadata Me
 	}
 	context.AfterFunc(client.Context(), func() { _ = socket.Close() })
 	state := client.ConnectionState().TLS
-	metadata.TLS = &TLSMetadata{ServerName: metadata.Host, ClientVersion: tlsVersion(state.Version), ALPN: state.NegotiatedProtocol}
+	metadata.TLS = &TLSMetadata{
+		ServerName:        metadata.Host,
+		ClientVersion:     tlsVersion(state.Version),
+		ClientCipherSuite: tlsCipherSuite(state.CipherSuite),
+		ALPN:              state.NegotiatedProtocol,
+	}
 	if upstreamState != nil {
 		applyQUICUpstreamTLS(metadata.TLS, *upstreamState)
 	}
@@ -204,13 +207,7 @@ func (e *Engine) serveQUIC(ctx context.Context, socket *http3Socket, metadata Me
 }
 
 func applyQUICUpstreamTLS(metadata *TLSMetadata, state tls.ConnectionState) {
-	metadata.UpstreamVersion = tlsVersion(state.Version)
-	protocol := state.NegotiatedProtocol
-	metadata.UpstreamALPN, metadata.UpstreamServerName = &protocol, state.ServerName
-	if len(state.PeerCertificates) > 0 {
-		fingerprint := sha256.Sum256(state.PeerCertificates[0].Raw)
-		metadata.UpstreamCertificate = hex.EncodeToString(fingerprint[:])
-	}
+	populateUpstreamTLS(metadata, state)
 }
 
 func (e *Engine) quicHandshakeFailure(metadata Metadata, phase string, err error) error {

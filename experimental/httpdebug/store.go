@@ -2,7 +2,6 @@ package httpdebug
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -270,14 +269,7 @@ func (s *Store) response(id string, response *http.Response) {
 	if record != nil && !record.finishing && !record.Complete {
 		if response.TLS != nil && record.Metadata.TLS != nil {
 			metadata := *record.Metadata.TLS
-			metadata.UpstreamVersion = tlsVersion(response.TLS.Version)
-			protocol := response.TLS.NegotiatedProtocol
-			metadata.UpstreamALPN = &protocol
-			metadata.UpstreamServerName = response.TLS.ServerName
-			if len(response.TLS.PeerCertificates) > 0 {
-				fingerprint := sha256.Sum256(response.TLS.PeerCertificates[0].Raw)
-				metadata.UpstreamCertificate = hex.EncodeToString(fingerprint[:])
-			}
+			populateUpstreamTLS(&metadata, *response.TLS)
 			record.Metadata.TLS = &metadata
 		}
 		headers, truncated := captureHeaders(response.Header, "")

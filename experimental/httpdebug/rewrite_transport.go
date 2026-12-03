@@ -54,7 +54,12 @@ func (e *Engine) openRewriteMITM(ctx context.Context, raw net.Conn, metadata Met
 		return nil, nil, metadata, nil, failure
 	}
 	state := client.ConnectionState()
-	metadata.TLS = &TLSMetadata{ServerName: metadata.Host, ClientVersion: tlsVersion(state.Version), ALPN: state.NegotiatedProtocol}
+	metadata.TLS = &TLSMetadata{
+		ServerName:        metadata.Host,
+		ClientVersion:     tlsVersion(state.Version),
+		ClientCipherSuite: tlsCipherSuite(state.CipherSuite),
+		ALPN:              state.NegotiatedProtocol,
+	}
 	e.plaintextConnections.Add(1)
 	transport := newTransport(dial)
 	transport.ForceAttemptHTTP2 = e.mitm.H2
