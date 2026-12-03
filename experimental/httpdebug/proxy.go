@@ -213,7 +213,7 @@ func (e *Engine) serve(ctx context.Context, conn net.Conn, metadata Metadata, di
 	var mappedTransport *http.Transport
 	if mapped != nil {
 		mappedTransport = newRewriteTransport(ctx, mapped, roots)
-		if metadata.Protocol == "tls" {
+		if e.mitm != nil {
 			mappedTransport.ForceAttemptHTTP2 = e.mitm.H2
 			mappedTransport.TLSClientConfig.NextProtos = e.mitm.httpProtocols()
 			mappedTransport.TLSClientConfig.InsecureSkipVerify = e.mitm.SkipServerCertVerify
@@ -424,9 +424,11 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				note("Mapped destination uses sing-box routing; connection metadata describes the original client route")
 			}
 		}
+		localFromBreakpoint := false
 		if local == nil {
 			// A locally answered request is never sent; only its response can pause.
-			changed, err := e.pauseRequest(request, id, note)
+			var changed bool
+			local, changed, err = e.pauseRequest(request, id, note)
 			if err != nil {
 				e.store.setError(id, err)
 				if errors.Is(err, errBreakpointAbort) {
@@ -434,6 +436,9 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				}
 				e.writeError(w, request, id, "B-box: request breakpoint failed; see request details or service logs", http.StatusBadGateway)
 				return
+			}
+			if local != nil {
+				localFromBreakpoint = true
 			}
 			if changed {
 				e.store.rewrittenRequest(id, request, originalURL.String())
@@ -481,15 +486,17 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				if err != nil {
 					return nil, err
 				}
-				if program != nil {
-					if err = program.response(request, response, scriptID, originalURL.String(), note); err != nil {
+				if !localFromBreakpoint {
+					if program != nil {
+						if err = program.response(request, response, scriptID, originalURL.String(), note); err != nil {
+							response.Body.Close()
+							return nil, err
+						}
+					}
+					if err = e.pauseResponse(request, response, id, note); err != nil {
 						response.Body.Close()
 						return nil, err
 					}
-				}
-				if err = e.pauseResponse(request, response, id, note); err != nil {
-					response.Body.Close()
-					return nil, err
 				}
 				e.store.response(id, response)
 				if response.StatusCode == http.StatusSwitchingProtocols && strings.EqualFold(response.Header.Get("Upgrade"), "websocket") {

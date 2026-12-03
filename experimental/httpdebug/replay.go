@@ -86,6 +86,11 @@ func (s *Store) Replay(ctx context.Context, id, optionsJSON string, dial Rewrite
 		request.Body = &tapBody{ReadCloser: request.Body, store: s, id: result.ID, expected: request.ContentLength}
 	}
 	transport := newRewriteTransport(ctx, dial, roots)
+	if engine := Current(); engine != nil && engine.mitm != nil {
+		transport.ForceAttemptHTTP2 = engine.mitm.H2
+		transport.TLSClientConfig.NextProtos = engine.mitm.httpProtocols()
+		transport.TLSClientConfig.InsecureSkipVerify = engine.mitm.SkipServerCertVerify
+	}
 	defer transport.CloseIdleConnections()
 	response, err := transport.RoundTrip(request)
 	if err != nil {
@@ -164,14 +169,48 @@ func (d *bodySnapshot) replayRequest(ctx context.Context, options ReplayOptions)
 	request.ContentLength, request.GetBody = length, nil
 	if length == 0 {
 		request.Body = http.NoBody
+	} else {
+		request.Header.Set("Content-Length", strconv.FormatInt(length, 10))
+	}
+	capturedURLHost := ""
+	if parsed, parseErr := url.Parse(d.Request.URL); parseErr == nil {
+		capturedURLHost = parsed.Host
+	}
+	capturedHost := capturedURLHost
+	for _, header := range d.Request.Headers {
+		if strings.EqualFold(header.Name, "Host") && strings.TrimSpace(header.Value) != "" {
+			capturedHost = strings.TrimSpace(header.Value)
+			break
+		}
+	}
+	urlHostChanged := options.URL != nil && !strings.EqualFold(target.Host, capturedURLHost)
+	connectionHopByHop := make(map[string]struct{})
+	for _, header := range headers {
+		if !strings.EqualFold(header.Name, "Connection") {
+			continue
+		}
+		for _, token := range strings.Split(header.Value, ",") {
+			if name := http.CanonicalHeaderKey(strings.TrimSpace(token)); name != "" {
+				connectionHopByHop[name] = struct{}{}
+			}
+		}
 	}
 	var notes []string
+	removedEncoding := false
+	removedIntegrity := false
 	for _, header := range headers {
 		name := http.CanonicalHeaderKey(header.Name)
+		if _, isHopByHop := connectionHopByHop[name]; isHopByHop && name != "Host" && name != "Upgrade" {
+			continue
+		}
 		switch name {
 		case "Host":
 			// A captured Host belongs to the captured URL, not to a new one.
-			if options.URL == nil || options.Headers != nil {
+			// When the URL host changed and the submitted Host still matches
+			// the captured Host, keep the new URL's host unless the user
+			// explicitly changed Host to a distinct value.
+			value := strings.TrimSpace(header.Value)
+			if !urlHostChanged || (options.Headers != nil && value != "" && !strings.EqualFold(value, capturedHost)) {
 				request.Host = header.Value
 			}
 		case "Upgrade":
@@ -184,7 +223,19 @@ func (d *bodySnapshot) replayRequest(ctx context.Context, options ReplayOptions)
 			}
 		case "Content-Encoding":
 			if options.Body != nil {
-				notes = append(notes, "Content-Encoding removed: the replacement body is sent as entered")
+				if !removedEncoding {
+					removedEncoding = true
+					notes = append(notes, "Content-Encoding removed: the replacement body is sent as entered")
+				}
+			} else {
+				request.Header.Add(name, header.Value)
+			}
+		case "Content-Md5", "Digest", "Content-Digest", "Repr-Digest", "Content-Range":
+			if options.Body != nil {
+				if !removedIntegrity {
+					removedIntegrity = true
+					notes = append(notes, "Body digest/range headers removed: the replacement body has new content")
+				}
 			} else {
 				request.Header.Add(name, header.Value)
 			}

@@ -156,3 +156,130 @@ func TestReplayRejectsWhatItCannotReproduce(t *testing.T) {
 	}
 	waitComplete(t, store, 4)
 }
+
+func TestReplayUpdatesHostOnURLChangeUnlessExplicitlyEdited(t *testing.T) {
+	origin, requests, dial, _ := replayOrigin(t)
+	e, store := testEngine(t, Config{})
+	client := debugClient(t, e, origin.Listener.Addr().String())
+	req, _ := http.NewRequest("POST", "http://example.test/submit", strings.NewReader("payload"))
+	req.Header.Set("X-A", "1")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	<-requests
+	source := waitComplete(t, store, 1)[0].ID
+
+	// Changing URL host while keeping the pre-filled captured Host header must
+	// still target the new URL's Host.
+	opts, _ := json.Marshal(map[string]any{
+		"url":     "http://new-host.test:8080/api",
+		"headers": []Header{{Name: "Host", Value: "example.test"}, {Name: "X-B", Value: "2"}},
+	})
+	result, err := store.Replay(context.Background(), source, string(opts), dial, nil)
+	if err != nil || result.Error != "" {
+		t.Fatalf("replay with changed URL and unchanged Host failed: %+v %v", result, err)
+	}
+	if got := <-requests; got.host != "new-host.test:8080" || got.header != "2" {
+		t.Fatalf("stale captured Host overrode new URL host: %+v", got)
+	}
+
+	// Explicitly editing Host to a distinct value must be respected.
+	opts, _ = json.Marshal(map[string]any{
+		"url":     "http://new-host.test:8080/api",
+		"headers": []Header{{Name: "Host", Value: "explicit.vhost"}, {Name: "X-B", Value: "3"}},
+	})
+	result, err = store.Replay(context.Background(), source, string(opts), dial, nil)
+	if err != nil || result.Error != "" {
+		t.Fatalf("replay with explicit Host failed: %+v %v", result, err)
+	}
+	if got := <-requests; got.host != "explicit.vhost" || got.header != "3" {
+		t.Fatalf("explicit Host was not preserved: %+v", got)
+	}
+}
+
+func TestReplayCleansDigestAndConnectionHopByHopHeaders(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		seen <- r.Header.Clone()
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer origin.Close()
+	dial := func(ctx context.Context, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", origin.Listener.Addr().String())
+	}
+	e, store := testEngine(t, Config{})
+	client := debugClient(t, e, origin.Listener.Addr().String())
+	req, _ := http.NewRequest("POST", "http://example.test/digest", strings.NewReader("old"))
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	<-seen
+	source := waitComplete(t, store, 1)[0].ID
+
+	opts, _ := json.Marshal(map[string]any{
+		"headers": []Header{
+			{Name: "Connection", Value: "X-Secret-Hop, keep-alive"},
+			{Name: "X-Secret-Hop", Value: "drop-me"},
+			{Name: "Content-Digest", Value: "sha-256=:old:"},
+			{Name: "Content-Range", Value: "bytes 0-2/3"},
+			{Name: "X-Keep", Value: "yes"},
+		},
+		"body": base64.StdEncoding.EncodeToString([]byte("new-payload")),
+	})
+	result, err := store.Replay(context.Background(), source, string(opts), dial, nil)
+	if err != nil || result.Error != "" {
+		t.Fatalf("replay failed: %+v %v", result, err)
+	}
+	gotHeader := <-seen
+	if gotHeader.Get("X-Secret-Hop") != "" || gotHeader.Get("Content-Digest") != "" || gotHeader.Get("Content-Range") != "" || gotHeader.Get("X-Keep") != "yes" {
+		t.Fatalf("unexpected headers sent on replay: %+v", gotHeader)
+	}
+	waitComplete(t, store, 2)
+	d, err := store.detailWithBodies(result.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headerValue(d.Request, "Content-Length") != "11" {
+		t.Fatalf("replay record missing Content-Length: %+v", d.Request.Headers)
+	}
+}
+
+func TestReplayInheritsMITMServerVerification(t *testing.T) {
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("tls-ok"))
+	}))
+	defer tlsServer.Close()
+	dial := func(ctx context.Context, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", tlsServer.Listener.Addr().String())
+	}
+	e, store := testEngine(t, Config{})
+	e.mitm = &MITMConfig{Enabled: true, H2: true, SkipServerCertVerify: true, BlockQUIC: true}
+	recordingManager(t, e)
+
+	// Record a plain HTTP source first, then replay it to https:// against the
+	// self-signed TLS server without supplying roots.
+	plainOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("plain"))
+	}))
+	defer plainOrigin.Close()
+	client := debugClient(t, e, plainOrigin.Listener.Addr().String())
+	resp, err := client.Get("http://example.test/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	source := waitComplete(t, store, 1)[0].ID
+
+	result, err := store.Replay(context.Background(), source, `{"url":"https://selfsigned.test/secure"}`, dial, nil)
+	if err != nil || result.Error != "" || result.Status != http.StatusOK {
+		t.Fatalf("replay did not inherit MITM SkipServerCertVerify: %+v %v", result, err)
+	}
+}

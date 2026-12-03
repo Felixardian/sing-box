@@ -18,6 +18,10 @@ func SetUICaptureBreakpoints(configJSON string) (string, error) {
 
 func ReadUICaptureBreakpoints() (string, error) { return captureJSON(httpdebug.Breakpoints()) }
 
+func ReleaseUICaptureBreakpoints() (string, error) {
+	return captureJSON(httpdebug.ReleaseBreakpoints())
+}
+
 func ReadUICapturePausedMessage(id string) (string, error) {
 	message, err := httpdebug.ReadPausedMessage(id)
 	if err != nil {

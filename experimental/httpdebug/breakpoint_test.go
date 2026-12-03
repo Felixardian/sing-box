@@ -428,3 +428,299 @@ func TestHeldBodyReplaysAndReportsLostSource(t *testing.T) {
 		t.Fatalf("read %q, %v", data, err)
 	}
 }
+
+func TestBreakpointSlowStreamDeliversBufferedBytesBeforeNextChunk(t *testing.T) {
+	previous := breakpointBodyWait
+	breakpointBodyWait = 50 * time.Millisecond
+	defer func() { breakpointBodyWait = previous }()
+	gotFirst := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("first "))
+		w.(http.Flusher).Flush()
+		select {
+		case <-gotFirst:
+		case <-time.After(3 * time.Second):
+			return
+		}
+		_, _ = w.Write([]byte("second"))
+	}))
+	defer origin.Close()
+	e, _ := testEngine(t, Config{})
+	recordingManager(t, e)
+	testBreakpoints(t, `{"enabled":true,"rules":[{"enabled":true,"request":false,"response":true}]}`)
+	client := debugClient(t, e, origin.Listener.Addr().String())
+
+	responseCh := make(chan *http.Response, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://example.test/stream")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		responseCh <- resp
+	}()
+	paused := waitPaused(t)
+	if paused.BodyEditable {
+		t.Fatalf("slow stream should not be editable: %+v", paused)
+	}
+	if err := ResolveBreakpoint(paused.ID, `{"action":"continue"}`); err != nil {
+		t.Fatal(err)
+	}
+	var resp *http.Response
+	select {
+	case resp = <-responseCh:
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("response headers did not arrive")
+	}
+	defer resp.Body.Close()
+
+	first := make([]byte, 6)
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(resp.Body, first)
+		readDone <- err
+	}()
+	select {
+	case err := <-readDone:
+		if err != nil || string(first) != "first " {
+			t.Fatalf("first chunk = %q, err = %v", string(first), err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("buffered first chunk stalled waiting for next upstream chunk")
+	}
+	close(gotFirst)
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil || string(rest) != "second" {
+		t.Fatalf("second chunk = %q, err = %v", string(rest), err)
+	}
+}
+
+func TestBreakpointSSEResponseStreamsImmediately(t *testing.T) {
+	gotFirst := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: 1\n\n"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-gotFirst:
+		case <-time.After(3 * time.Second):
+			return
+		}
+		_, _ = w.Write([]byte("data: 2\n\n"))
+	}))
+	defer origin.Close()
+	e, _ := testEngine(t, Config{})
+	recordingManager(t, e)
+	testBreakpoints(t, `{"enabled":true,"rules":[{"enabled":true,"request":false,"response":true}]}`)
+	client := debugClient(t, e, origin.Listener.Addr().String())
+
+	responseCh := make(chan *http.Response, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://example.test/sse")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		responseCh <- resp
+	}()
+	paused := waitPaused(t)
+	if paused.BodyEditable {
+		t.Fatalf("SSE response should not be editable: %+v", paused)
+	}
+	if err := ResolveBreakpoint(paused.ID, `{"action":"continue"}`); err != nil {
+		t.Fatal(err)
+	}
+	var resp *http.Response
+	select {
+	case resp = <-responseCh:
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE response did not arrive")
+	}
+	defer resp.Body.Close()
+
+	first := make([]byte, len("data: 1\n\n"))
+	if _, err := io.ReadFull(resp.Body, first); err != nil || string(first) != "data: 1\n\n" {
+		t.Fatalf("first SSE event = %q, err = %v", string(first), err)
+	}
+	close(gotFirst)
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil || string(rest) != "data: 2\n\n" {
+		t.Fatalf("second SSE event = %q, err = %v", string(rest), err)
+	}
+}
+
+func TestBreakpointRequestHostVisibleAndEditable(t *testing.T) {
+	hosts := make(chan string, 2)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts <- r.Host
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer origin.Close()
+	e, _ := testEngine(t, Config{})
+	recordingManager(t, e)
+	testBreakpoints(t, `{"enabled":true,"rules":[{"enabled":true,"request":true,"response":false}]}`)
+	client := debugClient(t, e, origin.Listener.Addr().String())
+
+	result := breakpointRequest(client, "GET", "http://example.test/host", "")
+	paused := waitPaused(t)
+	detail, err := ReadPausedMessage(paused.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundHost := ""
+	for _, h := range detail.Headers {
+		if strings.EqualFold(h.Name, "Host") {
+			foundHost = h.Value
+		}
+	}
+	if foundHost != "example.test" {
+		t.Fatalf("Host header missing from paused request: %+v", detail.Headers)
+	}
+	err = ResolveBreakpoint(paused.ID, breakpointDecision(t, map[string]any{
+		"action":  "continue",
+		"headers": []Header{{Name: "Host", Value: "vhost.internal"}, {Name: "X-Custom", Value: "1"}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitResult(t, result); got.err != nil || got.status != 200 {
+		t.Fatalf("edited Host request failed: %+v", got)
+	}
+	if gotHost := <-hosts; gotHost != "vhost.internal" {
+		t.Fatalf("upstream saw Host %q, want vhost.internal", gotHost)
+	}
+}
+
+func TestBreakpointPartialContentPreservesRange(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-3/10")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("abcd"))
+	}))
+	defer origin.Close()
+	e, _ := testEngine(t, Config{})
+	recordingManager(t, e)
+	testBreakpoints(t, `{"enabled":true,"rules":[{"enabled":true,"request":false,"response":true}]}`)
+	client := debugClient(t, e, origin.Listener.Addr().String())
+
+	result := breakpointRequest(client, "GET", "http://example.test/range", "")
+	paused := waitPaused(t)
+	if paused.BodyEditable {
+		t.Fatalf("206 Partial Content should stream unchanged: %+v", paused)
+	}
+	if err := ResolveBreakpoint(paused.ID, `{"action":"continue"}`); err != nil {
+		t.Fatal(err)
+	}
+	got := waitResult(t, result)
+	if got.err != nil || got.status != http.StatusPartialContent || got.header.Get("Content-Range") != "bytes 0-3/10" || got.body != "abcd" {
+		t.Fatalf("206 response altered: %+v", got)
+	}
+}
+
+func TestBreakpointRespondsLocallyToRequest(t *testing.T) {
+	var calls atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("upstream"))
+	}))
+	defer origin.Close()
+	e, store := testEngine(t, Config{})
+	recordingManager(t, e)
+	testBreakpoints(t, `{"enabled":true,"rules":[{"enabled":true,"request":true,"response":true}]}`)
+	client := debugClient(t, e, origin.Listener.Addr().String())
+
+	result := breakpointRequest(client, "POST", "http://example.test/mock", "req-body")
+	paused := waitPaused(t)
+	if err := ResolveBreakpoint(paused.ID, `{"action":"respond","method":"GET"}`); err == nil {
+		t.Fatal("respond accepted request method field")
+	}
+	err := ResolveBreakpoint(paused.ID, breakpointDecision(t, map[string]any{
+		"action":  "respond",
+		"status":  201,
+		"headers": []Header{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Mock", Value: "true"}},
+		"body":    base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`)),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitResult(t, result)
+	if got.err != nil || got.status != 201 || got.header.Get("X-Mock") != "true" || got.body != `{"ok":true}` {
+		t.Fatalf("local breakpoint response mismatch: %+v", got)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("local breakpoint response dialed upstream")
+	}
+	items := waitComplete(t, store, 1)
+	d, err := store.detailWithBodies(items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Response.Status != 201 || string(d.ResponseBody) != `{"ok":true}` || !strings.Contains(d.Note, "Responded locally at request breakpoint") {
+		t.Fatalf("recorded local response: %+v", d.Exchange)
+	}
+}
+
+func TestBreakpointReleaseAllKeepsRulesEnabled(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer origin.Close()
+	e, _ := testEngine(t, Config{})
+	recordingManager(t, e)
+	testBreakpoints(t, `{"enabled":true,"rules":[{"enabled":true,"request":true,"response":false}]}`)
+	client := debugClient(t, e, origin.Listener.Addr().String())
+
+	first := breakpointRequest(client, "GET", "http://example.test/one", "")
+	waitPaused(t)
+	snapshot := ReleaseBreakpoints()
+	if !snapshot.Config.Enabled || len(snapshot.Config.Rules) != 1 {
+		t.Fatalf("release disabled breakpoints: %+v", snapshot)
+	}
+	if got := waitResult(t, first); got.err != nil || got.body != "ok" {
+		t.Fatalf("released request failed: %+v", got)
+	}
+	// Subsequent matching request still pauses because rules remain enabled.
+	second := breakpointRequest(client, "GET", "http://example.test/two", "")
+	paused := waitPaused(t)
+	if err := ResolveBreakpoint(paused.ID, `{"action":"continue"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitResult(t, second); got.err != nil || got.body != "ok" {
+		t.Fatalf("second request failed: %+v", got)
+	}
+}
+
+func TestBreakpointRegexAndStatusFilters(t *testing.T) {
+	normalized, err := ValidateBreakpoints(`{"enabled":true,"rules":[{"enabled":true,"url":"^https?://example\\.test/v[0-9]+/","regex":true,"status":"404, 5xx, 420-429","request":false,"response":true}]}`)
+	if err != nil || !strings.Contains(normalized, `"regex":true`) || !strings.Contains(normalized, `"status":"404,5xx,420-429"`) {
+		t.Fatalf("normalized regex/status rule: %s %v", normalized, err)
+	}
+	for _, invalid := range []string{
+		`{"enabled":true,"rules":[{"enabled":true,"url":"[invalid","regex":true,"request":true,"response":false}]}`,
+		`{"enabled":true,"rules":[{"enabled":true,"status":"5xx","request":true,"response":false}]}`,
+		`{"enabled":true,"rules":[{"enabled":true,"status":"600","request":false,"response":true}]}`,
+		`{"enabled":true,"rules":[{"enabled":true,"status":"500-400","request":false,"response":true}]}`,
+	} {
+		if _, err = ValidateBreakpoints(invalid); err == nil {
+			t.Fatalf("accepted invalid regex/status rule: %s", invalid)
+		}
+	}
+	var config BreakpointConfig
+	if err = json.Unmarshal([]byte(normalized), &config); err != nil {
+		t.Fatal(err)
+	}
+	if !config.matchesStatus(true, "GET", "https://example.test/v2/items", 503) ||
+		!config.matchesStatus(true, "GET", "https://example.test/v1/items", 404) ||
+		!config.matchesStatus(true, "GET", "https://example.test/v1/items", 429) ||
+		config.matchesStatus(true, "GET", "https://example.test/v1/items", 200) ||
+		config.matchesStatus(true, "GET", "https://example.test/alpha/items", 503) {
+		t.Fatal("regex/status matching did not match expected responses")
+	}
+}

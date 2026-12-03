@@ -2,7 +2,7 @@ package httpdebug
 
 import (
 	"io"
-	"sync/atomic"
+	"sync"
 )
 
 // heldBody reads a paused message's body ahead of whoever forwards it. A body
@@ -12,51 +12,92 @@ import (
 // body has been read to its end.
 type heldBody struct {
 	source io.ReadCloser
-	stop   atomic.Bool
-	// done closes when reading ahead ends; data and err are settled from then on.
+	// done closes when reading ahead ends.
 	done chan struct{}
 	// lost closes when the source failed before its end.
 	lost chan struct{}
-	data []byte
-	err  error
+
+	mu      sync.Mutex
+	cond    *sync.Cond
+	stopped bool
+	reading bool
+	buf     []byte
+	err     error
 }
 
 func holdBody(source io.ReadCloser, limit int) *heldBody {
-	b := &heldBody{source: source, done: make(chan struct{}), lost: make(chan struct{})}
+	b := &heldBody{source: source, reading: true, done: make(chan struct{}), lost: make(chan struct{})}
+	b.cond = sync.NewCond(&b.mu)
 	go func() {
-		defer close(b.done)
+		defer func() {
+			b.mu.Lock()
+			b.reading = false
+			b.cond.Broadcast()
+			b.mu.Unlock()
+			close(b.done)
+		}()
 		chunk := make([]byte, 32<<10)
-		for len(b.data) <= limit && !b.stop.Load() {
+		for {
+			b.mu.Lock()
+			shouldStop := b.stopped || len(b.buf) > limit
+			b.mu.Unlock()
+			if shouldStop {
+				return
+			}
 			n, err := source.Read(chunk)
-			b.data = append(b.data, chunk[:n]...)
+			b.mu.Lock()
+			if n > 0 {
+				b.buf = append(b.buf, chunk[:n]...)
+			}
 			if err != nil {
 				b.err = err
 				if err != io.EOF {
 					close(b.lost)
 				}
+				b.cond.Broadcast()
+				b.mu.Unlock()
 				return
 			}
+			if n > 0 {
+				b.cond.Broadcast()
+			}
+			b.mu.Unlock()
 		}
 	}()
 	return b
 }
 
-// Read replays what was read ahead and then continues on the source.
+// Read replays any buffered bytes immediately and then continues on the source
+// once the read-ahead goroutine hands ownership back.
 func (b *heldBody) Read(p []byte) (int, error) {
-	b.stop.Store(true)
-	<-b.done
-	if len(b.data) > 0 {
-		n := copy(p, b.data)
-		b.data = b.data[n:]
-		return n, nil
+	b.mu.Lock()
+	b.stopped = true
+	for {
+		if len(b.buf) > 0 {
+			n := copy(p, b.buf)
+			b.buf = b.buf[n:]
+			if len(b.buf) == 0 {
+				b.buf = nil
+			}
+			b.mu.Unlock()
+			return n, nil
+		}
+		if b.err != nil {
+			err := b.err
+			b.mu.Unlock()
+			return 0, err
+		}
+		if !b.reading {
+			b.mu.Unlock()
+			return b.source.Read(p)
+		}
+		b.cond.Wait()
 	}
-	if b.err != nil {
-		return 0, b.err
-	}
-	return b.source.Read(p)
 }
 
 func (b *heldBody) Close() error {
-	b.stop.Store(true)
+	b.mu.Lock()
+	b.stopped = true
+	b.mu.Unlock()
 	return b.source.Close()
 }

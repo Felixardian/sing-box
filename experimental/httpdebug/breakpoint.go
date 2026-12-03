@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,14 +34,26 @@ var errBreakpointAbort = errors.New("HTTP exchange aborted at breakpoint")
 // Framing follows the body that is actually forwarded, never an edited header.
 var breakpointFramingHeaders = []string{"Content-Length", "Transfer-Encoding", "Trailer", "Content-Encoding"}
 
+type statusRange struct {
+	min int
+	max int
+}
+
 // BreakpointRule selects parsed HTTP messages. URL is a case-insensitive
-// substring of the absolute request URL; an empty value matches every URL.
+// substring of the absolute request URL unless Regex is true; an empty value
+// matches every URL. Status optionally filters responses (e.g. "404", "5xx",
+// "400-499", or comma-separated combinations).
 type BreakpointRule struct {
 	Enabled  bool   `json:"enabled"`
 	URL      string `json:"url,omitempty"`
 	Method   string `json:"method,omitempty"`
 	Request  bool   `json:"request"`
 	Response bool   `json:"response"`
+	Regex    bool   `json:"regex,omitempty"`
+	Status   string `json:"status,omitempty"`
+
+	urlPattern   *regexp.Regexp
+	statusRanges []statusRange
 }
 
 // BreakpointConfig lives in process memory only. A restarted process never
@@ -64,6 +78,45 @@ func (c *BreakpointConfig) UnmarshalJSON(data []byte) error {
 	return c.validate()
 }
 
+func parseStatusFilter(raw string) ([]statusRange, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, "", nil
+	}
+	parts := strings.Split(trimmed, ",")
+	ranges := make([]statusRange, 0, len(parts))
+	normalized := make([]string, 0, len(parts))
+	for _, part := range parts {
+		token := strings.ToLower(strings.TrimSpace(part))
+		if token == "" {
+			return nil, "", errors.New("breakpoint status filter is invalid")
+		}
+		if len(token) == 3 && token[1] == 'x' && token[2] == 'x' && token[0] >= '1' && token[0] <= '5' {
+			base := int(token[0]-'0') * 100
+			ranges = append(ranges, statusRange{min: base, max: base + 99})
+			normalized = append(normalized, token)
+			continue
+		}
+		if minText, maxText, ok := strings.Cut(token, "-"); ok {
+			low, errLow := strconv.Atoi(strings.TrimSpace(minText))
+			high, errHigh := strconv.Atoi(strings.TrimSpace(maxText))
+			if errLow != nil || errHigh != nil || low < 100 || high > 599 || low > high {
+				return nil, "", errors.New("breakpoint status filter is invalid")
+			}
+			ranges = append(ranges, statusRange{min: low, max: high})
+			normalized = append(normalized, fmt.Sprintf("%d-%d", low, high))
+			continue
+		}
+		code, err := strconv.Atoi(token)
+		if err != nil || code < 100 || code > 599 {
+			return nil, "", errors.New("breakpoint status filter is invalid")
+		}
+		ranges = append(ranges, statusRange{min: code, max: code})
+		normalized = append(normalized, strconv.Itoa(code))
+	}
+	return ranges, strings.Join(normalized, ","), nil
+}
+
 func (c *BreakpointConfig) validate() error {
 	if c.Rules == nil {
 		c.Rules = []BreakpointRule{}
@@ -75,8 +128,17 @@ func (c *BreakpointConfig) validate() error {
 		rule := &c.Rules[i]
 		rule.URL = strings.TrimSpace(rule.URL)
 		rule.Method = strings.ToUpper(strings.TrimSpace(rule.Method))
+		rule.urlPattern = nil
+		rule.statusRanges = nil
 		if len(rule.URL) > 2048 || strings.ContainsFunc(rule.URL, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return errors.New("breakpoint URL filter is invalid")
+		}
+		if rule.Regex && rule.URL != "" {
+			compiled, err := regexp.Compile(rule.URL)
+			if err != nil {
+				return fmt.Errorf("breakpoint URL regex is invalid: %w", err)
+			}
+			rule.urlPattern = compiled
 		}
 		if rule.Method != "" && !httpguts.ValidHeaderFieldName(rule.Method) {
 			return errors.New("breakpoint method filter is invalid")
@@ -84,23 +146,66 @@ func (c *BreakpointConfig) validate() error {
 		if !rule.Request && !rule.Response {
 			return errors.New("a breakpoint rule must pause requests or responses")
 		}
+		ranges, normalizedStatus, err := parseStatusFilter(rule.Status)
+		if err != nil {
+			return err
+		}
+		if len(ranges) > 0 && !rule.Response {
+			return errors.New("breakpoint status filter requires response breakpoints")
+		}
+		rule.Status = normalizedStatus
+		rule.statusRanges = ranges
 	}
 	return nil
 }
 
 func (c *BreakpointConfig) matches(response bool, method, address string) bool {
+	return c.matchesStatus(response, method, address, 0)
+}
+
+func (c *BreakpointConfig) matchesStatus(response bool, method, address string, status int) bool {
 	if c == nil || !c.Enabled {
 		return false
 	}
-	address = strings.ToLower(address)
+	lowerAddress := strings.ToLower(address)
+	upperMethod := strings.ToUpper(method)
 	for _, rule := range c.Rules {
 		if !rule.Enabled || response && !rule.Response || !response && !rule.Request {
 			continue
 		}
-		if rule.Method != "" && rule.Method != strings.ToUpper(method) {
+		if rule.Method != "" && rule.Method != upperMethod {
 			continue
 		}
-		if rule.URL == "" || strings.Contains(address, strings.ToLower(rule.URL)) {
+		if response && len(rule.statusRanges) > 0 {
+			matched := false
+			for _, span := range rule.statusRanges {
+				if status >= span.min && status <= span.max {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if rule.URL == "" {
+			return true
+		}
+		if rule.Regex {
+			pattern := rule.urlPattern
+			if pattern == nil {
+				var err error
+				pattern, err = regexp.Compile(rule.URL)
+				if err != nil {
+					continue
+				}
+			}
+			if pattern.MatchString(address) {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(lowerAddress, strings.ToLower(rule.URL)) {
 			return true
 		}
 	}
@@ -110,24 +215,26 @@ func (c *BreakpointConfig) matches(response bool, method, address string) bool {
 // PausedMessage is one HTTP message held before it is forwarded. Body carries
 // the decoded content and is present only in a detail read.
 type PausedMessage struct {
-	ID           string   `json:"id"`
-	ExchangeID   string   `json:"exchangeId,omitempty"`
-	Phase        string   `json:"phase"`
-	PausedAt     int64    `json:"pausedAt"`
-	Method       string   `json:"method"`
-	URL          string   `json:"url"`
-	Status       int      `json:"status,omitempty"`
-	Headers      []Header `json:"headers"`
-	BodyEditable bool     `json:"bodyEditable"`
-	BodyBytes    int64    `json:"bodyBytes"`
-	Body         string   `json:"body,omitempty"`
-	body         []byte
-	decision     chan BreakpointDecision
-	ctx          context.Context
+	ID            string   `json:"id"`
+	ExchangeID    string   `json:"exchangeId,omitempty"`
+	Phase         string   `json:"phase"`
+	PausedAt      int64    `json:"pausedAt"`
+	Method        string   `json:"method"`
+	URL           string   `json:"url"`
+	Status        int      `json:"status,omitempty"`
+	Headers       []Header `json:"headers"`
+	BodyEditable  bool     `json:"bodyEditable"`
+	BodyBytes     int64    `json:"bodyBytes"`
+	ContentLength int64    `json:"contentLength,omitempty"`
+	Body          string   `json:"body,omitempty"`
+	body          []byte
+	decision      chan BreakpointDecision
+	ctx           context.Context
 }
 
-// BreakpointDecision resumes or aborts a paused message. Absent fields keep the
-// paused value; Body is Base64 of the decoded replacement content.
+// BreakpointDecision resumes, responds locally, or aborts a paused message.
+// Absent fields keep the paused value; Body is Base64 of the decoded
+// replacement content.
 type BreakpointDecision struct {
 	Action  string    `json:"action"`
 	Method  *string   `json:"method,omitempty"`
@@ -173,6 +280,13 @@ func SetBreakpoints(content string) (BreakpointSnapshot, error) {
 		breakpoints.release()
 	}
 	return Breakpoints(), nil
+}
+
+// ReleaseBreakpoints forwards every currently paused message unchanged without
+// disabling breakpoint rules.
+func ReleaseBreakpoints() BreakpointSnapshot {
+	breakpoints.release()
+	return Breakpoints()
 }
 
 // release forwards every held message unchanged.
@@ -244,6 +358,33 @@ func ResolveBreakpoint(id, content string) error {
 func (d *BreakpointDecision) validate(message *PausedMessage) error {
 	if d.Action == "abort" {
 		*d = BreakpointDecision{Action: "abort"}
+		return nil
+	}
+	if d.Action == "respond" {
+		if message.Phase != "request" {
+			return errors.New("local response is only available at a request breakpoint")
+		}
+		if d.Method != nil || d.URL != nil {
+			return errors.New("method and URL cannot be set for a local response")
+		}
+		if d.Status != nil && (*d.Status < 200 || *d.Status > 599) {
+			return errors.New("status must be between 200 and 599")
+		}
+		if d.Headers != nil {
+			if err := validMessageHeaders(*d.Headers); err != nil {
+				return err
+			}
+		}
+		if d.Body != nil {
+			body, err := base64.StdEncoding.DecodeString(*d.Body)
+			if err != nil {
+				return errors.New("invalid Base64 body")
+			}
+			if len(body) > breakpointBodyLimit {
+				return fmt.Errorf("an edited body is limited to %d bytes", breakpointBodyLimit)
+			}
+			d.body = body
+		}
 		return nil
 	}
 	if d.Action != "continue" {
@@ -351,22 +492,31 @@ func (r *breakpointRegistry) count() (rules, paused int) {
 
 // Only a message of a recorded exchange pauses, so the list always shows what
 // is being held. Stopping the recording releases it.
-func (e *Engine) breakpoint(response bool, request *http.Request, id string) bool {
-	return id != "" && e.recording.Load() != nil &&
-		breakpoints.config.Load().matches(response, request.Method, request.URL.String())
+func (e *Engine) breakpoint(response bool, request *http.Request, status int, id string) *Config {
+	if id == "" {
+		return nil
+	}
+	recording := e.recording.Load()
+	if recording == nil {
+		return nil
+	}
+	if !breakpoints.config.Load().matchesStatus(response, request.Method, request.URL.String(), status) {
+		return nil
+	}
+	return recording
 }
 
 // hold blocks until the user decides, the client gives up, or this engine ends.
-func (e *Engine) hold(request *http.Request, message *PausedMessage, held *heldBody, note func(string)) (BreakpointDecision, bool, error) {
+func (e *Engine) hold(request *http.Request, recording *Config, message *PausedMessage, held *heldBody, note func(string)) (BreakpointDecision, bool, error) {
 	message.ctx = request.Context()
 	if !breakpoints.add(message) {
 		note("Breakpoint skipped: too many paused messages")
 		return BreakpointDecision{}, false, nil
 	}
 	defer breakpoints.remove(message)
-	// Recording or breakpoints may have been turned off while the body was
-	// read; their release ran before this message was listed.
-	if config := breakpoints.config.Load(); e.recording.Load() == nil || config == nil || !config.Enabled {
+	// Recording or breakpoints may have been turned off (or restarted) while the
+	// body was read; their release ran before this message was listed.
+	if config := breakpoints.config.Load(); e.recording.Load() != recording || config == nil || !config.Enabled {
 		return BreakpointDecision{}, false, nil
 	}
 	note("Paused at " + message.Phase + " breakpoint")
@@ -398,11 +548,16 @@ func (e *Engine) hold(request *http.Request, message *PausedMessage, held *heldB
 
 // pausedBody returns the decoded body when it can be edited. Any other body
 // is left to stream through the returned reader.
-func pausedBody(request *http.Request, header http.Header, body *io.ReadCloser, response bool) ([]byte, bool, *heldBody, error) {
-	if response && request.Method == http.MethodHead {
+func pausedBody(request *http.Request, header http.Header, body *io.ReadCloser, response bool, status int) ([]byte, bool, *heldBody, error) {
+	if response && (request.Method == http.MethodHead || status == http.StatusPartialContent) {
 		return nil, false, nil, nil
 	}
 	eligible := bodyEligible(header, func(string) {}, false)
+	if response && !eligible {
+		// Response breakpoints do not monitor upstream body closure while paused,
+		// so keep streaming responses untouched.
+		return nil, false, nil, nil
+	}
 	var held *heldBody
 	if *body != nil && *body != http.NoBody {
 		held = holdBody(*body, breakpointBodyLimit)
@@ -426,11 +581,13 @@ func pausedBody(request *http.Request, header http.Header, body *io.ReadCloser, 
 	return data, editable, held, err
 }
 
-func editedHeaders(original http.Header, headers []Header) http.Header {
+func editedHeaders(original http.Header, headers []Header) (http.Header, string) {
 	result := make(http.Header, len(headers))
+	editedHost := ""
 	for _, header := range headers {
 		name := http.CanonicalHeaderKey(header.Name)
 		if name == "Host" {
+			editedHost = strings.TrimSpace(header.Value)
 			continue
 		}
 		result[name] = append(result[name], header.Value)
@@ -441,45 +598,98 @@ func editedHeaders(original http.Header, headers []Header) http.Header {
 			result[name] = append([]string(nil), values...)
 		}
 	}
-	return result
+	return result, editedHost
+}
+
+func localBreakpointResponse(request *http.Request, decision BreakpointDecision) *http.Response {
+	status := http.StatusOK
+	if decision.Status != nil {
+		status = *decision.Status
+	}
+	header := make(http.Header)
+	if decision.Headers != nil {
+		for _, item := range *decision.Headers {
+			name := http.CanonicalHeaderKey(item.Name)
+			if name == "Host" {
+				continue
+			}
+			header[name] = append(header[name], item.Value)
+		}
+	}
+	normalizeBodyHeaders(header, int64(len(decision.body)))
+	var body io.ReadCloser = http.NoBody
+	if len(decision.body) > 0 {
+		body = io.NopCloser(bytes.NewReader(decision.body))
+	}
+	response := &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        header,
+		Body:          body,
+		ContentLength: int64(len(decision.body)),
+		Request:       request,
+	}
+	normalizeResponseBody(request, response)
+	return response
 }
 
 // pauseRequest holds the request that would be sent upstream, after profile
-// rewrites and scripts. It reports whether the user changed it.
-func (e *Engine) pauseRequest(request *http.Request, id string, note func(string)) (bool, error) {
-	if !e.breakpoint(false, request, id) {
-		return false, nil
+// rewrites and scripts. It returns a local response when the user responds
+// directly, or reports whether the request was changed.
+func (e *Engine) pauseRequest(request *http.Request, id string, note func(string)) (*http.Response, bool, error) {
+	recording := e.breakpoint(false, request, 0, id)
+	if recording == nil {
+		return nil, false, nil
 	}
-	body, editable, held, err := pausedBody(request, request.Header, &request.Body, false)
+	body, editable, held, err := pausedBody(request, request.Header, &request.Body, false, 0)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	headers, _ := captureHeaders(request.Header, "")
+	headers, _ := captureHeaders(request.Header, request.Host)
+	contentLength := int64(0)
+	if request.ContentLength > 0 {
+		contentLength = request.ContentLength
+	}
 	message := &PausedMessage{ExchangeID: id, Phase: "request", Method: request.Method, URL: request.URL.String(),
-		Headers: headers, BodyEditable: editable, BodyBytes: int64(len(body)), body: body}
-	decision, decided, err := e.hold(request, message, held, note)
+		Headers: headers, BodyEditable: editable, BodyBytes: int64(len(body)), ContentLength: contentLength, body: body}
+	decision, decided, err := e.hold(request, recording, message, held, note)
 	if err != nil || !decided {
-		return false, err
+		return nil, false, err
 	}
 	if decision.Action == "abort" {
-		return false, errBreakpointAbort
+		return nil, false, errBreakpointAbort
+	}
+	if decision.Action == "respond" {
+		note("Responded locally at request breakpoint")
+		return localBreakpointResponse(request, decision), false, nil
 	}
 	changed := false
+	originalHost := request.Host
+	originalURLHost := request.URL.Host
+	urlHostChanged := false
 	if decision.Method != nil && *decision.Method != request.Method {
 		request.Method, changed = *decision.Method, true
 	}
 	if decision.URL != nil && *decision.URL != request.URL.String() {
 		target, err := parseRewriteURL(*decision.URL)
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
-		if target.Host != request.URL.Host {
+		if target.Host != originalURLHost {
 			request.Host = target.Host
+			urlHostChanged = true
 		}
 		request.URL, changed = target, true
 	}
 	if decision.Headers != nil {
-		request.Header, changed = editedHeaders(request.Header, *decision.Headers), true
+		header, editedHost := editedHeaders(request.Header, *decision.Headers)
+		request.Header, changed = header, true
+		if editedHost != "" && (!urlHostChanged || !strings.EqualFold(editedHost, originalHost)) {
+			request.Host = editedHost
+		}
 	}
 	if decision.Body != nil && !bytes.Equal(decision.body, body) {
 		replaceRequestBody(request, decision.body)
@@ -487,26 +697,34 @@ func (e *Engine) pauseRequest(request *http.Request, id string, note func(string
 	}
 	if changed {
 		if err = validRewriteRequest(request); err != nil {
-			return false, err
+			return nil, false, err
 		}
 		note("Request changed at breakpoint")
 	}
-	return changed, nil
+	return nil, changed, nil
 }
 
 // pauseResponse holds the response that would be returned to the client.
 func (e *Engine) pauseResponse(request *http.Request, response *http.Response, id string, note func(string)) error {
-	if response.StatusCode == http.StatusSwitchingProtocols || !e.breakpoint(true, request, id) {
+	if response.StatusCode == http.StatusSwitchingProtocols {
 		return nil
 	}
-	body, editable, held, err := pausedBody(request, response.Header, &response.Body, true)
+	recording := e.breakpoint(true, request, response.StatusCode, id)
+	if recording == nil {
+		return nil
+	}
+	body, editable, held, err := pausedBody(request, response.Header, &response.Body, true, response.StatusCode)
 	if err != nil {
 		return err
 	}
 	headers, _ := captureHeaders(response.Header, "")
+	contentLength := int64(0)
+	if response.ContentLength > 0 {
+		contentLength = response.ContentLength
+	}
 	message := &PausedMessage{ExchangeID: id, Phase: "response", Method: request.Method, URL: request.URL.String(),
-		Status: response.StatusCode, Headers: headers, BodyEditable: editable, BodyBytes: int64(len(body)), body: body}
-	decision, decided, err := e.hold(request, message, held, note)
+		Status: response.StatusCode, Headers: headers, BodyEditable: editable, BodyBytes: int64(len(body)), ContentLength: contentLength, body: body}
+	decision, decided, err := e.hold(request, recording, message, held, note)
 	if err != nil || !decided {
 		return err
 	}
@@ -519,7 +737,8 @@ func (e *Engine) pauseResponse(request *http.Request, response *http.Response, i
 		response.Status = fmt.Sprintf("%d %s", response.StatusCode, http.StatusText(response.StatusCode))
 	}
 	if decision.Headers != nil {
-		response.Header, changed = editedHeaders(response.Header, *decision.Headers), true
+		header, _ := editedHeaders(response.Header, *decision.Headers)
+		response.Header, changed = header, true
 	}
 	if decision.Body != nil && !bytes.Equal(decision.body, body) {
 		replaceResponseBody(response, decision.body)
