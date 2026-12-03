@@ -139,6 +139,23 @@ func ExportUICaptureHARSelection(path, idsJSON string) error {
 	return exportUICaptureFile(path, func(file *os.File) error { return store.WriteHARSelection(file, ids) })
 }
 
+func ImportUICaptureHAR(path string) (string, error) {
+	store, err := httpdebug.Saved()
+	if err != nil {
+		return "", err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	result, err := store.ImportHAR(file)
+	if err != nil {
+		return "", err
+	}
+	return captureJSON(result)
+}
+
 func exportUICaptureFile(path string, write func(*os.File) error) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
