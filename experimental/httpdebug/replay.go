@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -92,12 +93,15 @@ func (s *Store) Replay(ctx context.Context, id, optionsJSON string, dial Rewrite
 		transport.TLSClientConfig.InsecureSkipVerify = engine.mitm.SkipServerCertVerify
 	}
 	defer transport.CloseIdleConnections()
-	response, err := transport.RoundTrip(request)
+	traced, trace := beginRequestTiming(request)
+	response, err := transport.RoundTrip(traced)
 	if err != nil {
+		s.setTimings(result.ID, trace.finish(false), time.Time{})
 		s.setError(result.ID, err)
 		result.Error = err.Error()
 		return result, nil
 	}
+	s.setTimings(result.ID, trace.finish(true), time.Now())
 	result.Status = response.StatusCode
 	s.mu.Lock()
 	if record := s.records[result.ID]; record != nil && !record.finishing && !record.Complete {

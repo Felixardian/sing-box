@@ -122,14 +122,28 @@ func harEntry(d *bodySnapshot) (map[string]any, error) {
 	response := map[string]any{"status": d.Response.Status, "statusText": http.StatusText(d.Response.Status), "httpVersion": d.Response.Protocol,
 		"headers": d.Response.Headers, "_trailers": d.Response.Trailers, "cookies": harCookies(d.Response, true), "content": content, "redirectURL": headerValue(d.Response, "Location"),
 		"headersSize": -1, "bodySize": d.Response.BodyBytes}
-	return map[string]any{"startedDateTime": time.UnixMilli(d.StartedAt).UTC().Format(time.RFC3339Nano), "time": d.DurationMS,
+	timings := map[string]int64{"send": 0, "wait": d.DurationMS, "receive": 0}
+	timingAccuracy := "total-only"
+	comment := "B-box measures total elapsed time only. HAR wait contains that total; send/receive are placeholders, not measured phases."
+	if d.Timings != nil {
+		timings = harTimings(d.Timings)
+		timingAccuracy = "measured"
+		comment = ""
+	}
+	bbox := map[string]any{"metadata": d.Metadata, "complete": d.Complete, "error": d.Error, "note": d.Note, "originalUrl": d.OriginalURL,
+		"timingAccuracy": timingAccuracy, "requestBodyComplete": d.Request.BodyComplete, "requestBodyTruncated": d.Request.BodyTruncated,
+		"requestHeadersTruncated": d.Request.HeadersTruncated, "responseHeadersTruncated": d.Response.HeadersTruncated,
+		"requestTrailersTruncated": d.Request.TrailersTruncated, "responseTrailersTruncated": d.Response.TrailersTruncated}
+	if d.Timings != nil {
+		bbox["timings"] = d.Timings
+	}
+	entry := map[string]any{"startedDateTime": time.UnixMilli(d.StartedAt).UTC().Format(time.RFC3339Nano), "time": d.DurationMS,
 		"request": request, "response": response, "cache": map[string]any{},
-		"timings": map[string]int64{"send": 0, "wait": d.DurationMS, "receive": 0},
-		"comment": "B-box measures total elapsed time only. HAR wait contains that total; send/receive are placeholders, not measured phases.",
-		"_bBox": map[string]any{"metadata": d.Metadata, "complete": d.Complete, "error": d.Error, "note": d.Note, "originalUrl": d.OriginalURL,
-			"timingAccuracy": "total-only", "requestBodyComplete": d.Request.BodyComplete, "requestBodyTruncated": d.Request.BodyTruncated,
-			"requestHeadersTruncated": d.Request.HeadersTruncated, "responseHeadersTruncated": d.Response.HeadersTruncated,
-			"requestTrailersTruncated": d.Request.TrailersTruncated, "responseTrailersTruncated": d.Response.TrailersTruncated}}, nil
+		"timings": timings, "_bBox": bbox}
+	if comment != "" {
+		entry["comment"] = comment
+	}
+	return entry, nil
 }
 
 // Parameters keep their order in the URL. One that cannot be unescaped is

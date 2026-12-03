@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 )
 
 // RewriteDialFunc routes a new host:port through the same sing-box instance.
@@ -17,7 +18,10 @@ type RewriteDialFunc func(context.Context, string) (net.Conn, error)
 func newRewriteTransport(lifetime context.Context, dial RewriteDialFunc, roots *x509.CertPool) *http.Transport {
 	transport := newTransport(nil)
 	transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
-		return bindDialLifetime(lifetime, func(ctx context.Context) (net.Conn, error) { return dial(ctx, address) })(ctx)
+		start := time.Now()
+		conn, err := bindDialLifetime(lifetime, func(ctx context.Context) (net.Conn, error) { return dial(ctx, address) })(ctx)
+		recordDialTiming(ctx, max(0, time.Since(start).Milliseconds()), -1, true)
+		return conn, err
 	}
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	transport.ForceAttemptHTTP2 = true
@@ -57,7 +61,8 @@ func (e *Engine) openRewriteMITM(ctx context.Context, raw net.Conn, metadata Met
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: metadata.Host,
 		NextProtos: e.mitm.httpProtocols(), InsecureSkipVerify: e.mitm.SkipServerCertVerify}
 	transport.DialTLSContext = func(callCtx context.Context, _, _ string) (net.Conn, error) {
-		conn, err := dialUpstreamTLS(callCtx, callCtx, dial, metadata.Host, e.mitm.httpProtocols(), roots, e.mitm.SkipServerCertVerify)
+		conn, connectMS, tlsMS, err := dialUpstreamTLS(callCtx, callCtx, dial, metadata.Host, e.mitm.httpProtocols(), roots, e.mitm.SkipServerCertVerify)
+		recordDialTiming(callCtx, connectMS, tlsMS, true)
 		if err != nil {
 			e.tlsFailed.Add(1)
 			e.reportError(fmt.Sprintf("Rewrite upstream TLS for %s: %v", metadata.Host, err))

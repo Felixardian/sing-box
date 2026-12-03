@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 )
 
 var errHelloInspected = errors.New("ClientHello inspected without a TLS response")
@@ -123,6 +124,7 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 	var upstreamState tls.ConnectionState
 	var offered []string
 	var primeMu sync.Mutex
+	primeConnectMS, primeTLSMS := int64(-1), int64(-1)
 	closed := false
 	cleanup := func() {
 		primeMu.Lock()
@@ -155,11 +157,12 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 				offered = e.mitm.httpProtocols()
 			}
 			phase = "Upstream TLS"
-			remote, err := dialUpstreamTLS(ctx, ctx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
+			remote, connectMS, tlsMS, err := dialUpstreamTLS(ctx, ctx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
 			if err != nil {
 				return nil, err
 			}
 			upstream = remote
+			primeConnectMS, primeTLSMS = connectMS, tlsMS
 			upstreamState = remote.ConnectionState()
 			phase = "Client TLS"
 			leaf, err := e.ca.leaf(metadata.Host)
@@ -223,38 +226,48 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 		if upstream != nil {
 			result := upstream
 			upstream = nil
+			connectMS, tlsMS := primeConnectMS, primeTLSMS
+			primeConnectMS, primeTLSMS = -1, -1
 			primeMu.Unlock()
+			recordDialTiming(callCtx, connectMS, tlsMS, false)
 			return result, nil
 		}
 		primeMu.Unlock()
-		return dialUpstreamTLS(callCtx, callCtx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
+		remote, connectMS, tlsMS, err := dialUpstreamTLS(callCtx, callCtx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
+		recordDialTiming(callCtx, connectMS, tlsMS, true)
+		return remote, err
 	}
 	return downstream, transport, metadata, cleanup, nil
 }
 
-func dialUpstreamTLS(lifetime, handshake context.Context, dial DialFunc, host string, protos []string, roots *x509.CertPool, skipVerify bool) (*tls.Conn, error) {
+func dialUpstreamTLS(lifetime, handshake context.Context, dial DialFunc, host string, protos []string, roots *x509.CertPool, skipVerify bool) (*tls.Conn, int64, int64, error) {
 	// Bound both dialing and handshaking, but retain the route context after a
 	// successful handshake. Cancelling a short-lived handshake context must not
 	// tear down the verified connection while HTTP is still using it.
 	connCtx, cancel := context.WithCancel(lifetime)
 	stopDeadline := context.AfterFunc(handshake, cancel)
 	defer stopDeadline()
+	dialStart := time.Now()
 	conn, err := dial(connCtx)
+	connectMS := max(0, time.Since(dialStart).Milliseconds())
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, connectMS, -1, err
 	}
 	client := tls.Client(&cancelConn{Conn: conn, cancel: cancel}, &tls.Config{MinVersion: tls.VersionTLS12,
 		ServerName: normalizeHost(host), RootCAs: roots, NextProtos: protos, InsecureSkipVerify: skipVerify})
+	tlsStart := time.Now()
 	if err = client.HandshakeContext(handshake); err != nil {
+		tlsMS := max(0, time.Since(tlsStart).Milliseconds())
 		client.Close()
-		return nil, err
+		return nil, connectMS, tlsMS, err
 	}
+	tlsMS := max(0, time.Since(tlsStart).Milliseconds())
 	if !stopDeadline() || handshake.Err() != nil {
 		client.Close()
-		return nil, handshake.Err()
+		return nil, connectMS, tlsMS, handshake.Err()
 	}
-	return client, nil
+	return client, connectMS, tlsMS, nil
 }
 
 type cancelConn struct {

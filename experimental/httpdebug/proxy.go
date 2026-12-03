@@ -294,7 +294,13 @@ func bindDialLifetime(lifetime context.Context, dial DialFunc) DialFunc {
 
 func newTransport(dial DialFunc) *http.Transport {
 	return &http.Transport{
-		Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
+		Proxy: nil,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			start := time.Now()
+			conn, err := dial(ctx)
+			recordDialTiming(ctx, max(0, time.Since(start).Milliseconds()), -1, true)
+			return conn, err
+		},
 		DisableCompression: true, ExpectContinueTimeout: time.Second,
 		MaxResponseHeaderBytes: int64(^uint64(0)>>1) - 4096,
 	}
@@ -476,15 +482,21 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				var err error
 				if local != nil {
 					response = local
-				} else if sameRewriteOrigin(request.URL, &originalURL) {
-					response, err = transport.RoundTrip(r)
-				} else if mapped != nil {
-					response, err = mapped.RoundTrip(r)
+					e.store.setTimings(id, localExchangeTimings(0), time.Time{})
 				} else {
-					err = errors.New("mapped destination requires a sing-box route dialer")
-				}
-				if err != nil {
-					return nil, err
+					traced, trace := beginRequestTiming(r)
+					if sameRewriteOrigin(request.URL, &originalURL) {
+						response, err = transport.RoundTrip(traced)
+					} else if mapped != nil {
+						response, err = mapped.RoundTrip(traced)
+					} else {
+						err = errors.New("mapped destination requires a sing-box route dialer")
+					}
+					if err != nil {
+						e.store.setTimings(id, trace.finish(false), time.Time{})
+						return nil, err
+					}
+					e.store.setTimings(id, trace.finish(true), time.Now())
 				}
 				if !localFromBreakpoint {
 					if program != nil {

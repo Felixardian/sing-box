@@ -34,22 +34,24 @@ type Message struct {
 }
 
 type Exchange struct {
-	ID           string   `json:"id"`
-	StartedAt    int64    `json:"startedAt"`
-	DurationMS   int64    `json:"durationMs"`
-	Complete     bool     `json:"complete"`
-	Error        string   `json:"error,omitempty"`
-	Note         string   `json:"note,omitempty"`
-	OriginalURL  string   `json:"originalUrl,omitempty"`
-	DomainOnly   bool     `json:"domainOnly,omitempty"`
-	Metadata     Metadata `json:"metadata"`
-	Request      Message  `json:"request"`
-	Response     Message  `json:"response"`
-	BodyLimit    int64    `json:"bodyLimit"`
+	ID           string           `json:"id"`
+	StartedAt    int64            `json:"startedAt"`
+	DurationMS   int64            `json:"durationMs"`
+	Timings      *ExchangeTimings `json:"timings,omitempty"`
+	Complete     bool             `json:"complete"`
+	Error        string           `json:"error,omitempty"`
+	Note         string           `json:"note,omitempty"`
+	OriginalURL  string           `json:"originalUrl,omitempty"`
+	DomainOnly   bool             `json:"domainOnly,omitempty"`
+	Metadata     Metadata         `json:"metadata"`
+	Request      Message          `json:"request"`
+	Response     Message          `json:"response"`
+	BodyLimit    int64            `json:"bodyLimit"`
 	storedBytes  int64
 	jsonBytes    int64
 	pendingBytes int64
 	finishing    bool
+	responseAt   time.Time
 	bodies       *[2]bodyFile
 	// Metadata is written outside the index lock. saving orders the writes of
 	// one record; a brief record is written only once, when it finishes.
@@ -281,6 +283,9 @@ func (s *Store) response(id string, response *http.Response) {
 		record.Response = Message{
 			Status: response.StatusCode, Protocol: response.Proto, Headers: headers, HeadersTruncated: truncated,
 			BodyComplete: response.Body == nil || response.Body == http.NoBody || response.ContentLength == 0,
+		}
+		if record.responseAt.IsZero() {
+			record.responseAt = time.Now()
 		}
 		if response.StatusCode == http.StatusSwitchingProtocols {
 			record.Note += "\nProtocol upgraded; only the HTTP handshake is recorded"
@@ -527,6 +532,21 @@ func (s *Store) trailers(id string, response bool, trailers http.Header) {
 	}
 }
 
+func (s *Store) setTimings(id string, timings *ExchangeTimings, responseAt time.Time) {
+	if timings == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if record := s.records[id]; record != nil && !record.finishing && !record.Complete {
+		record.Timings = timings.clone()
+		if !responseAt.IsZero() {
+			record.responseAt = responseAt
+		}
+		s.persistLocked(record)
+	}
+}
+
 func (s *Store) setError(id string, err error) {
 	if err == nil {
 		return
@@ -554,6 +574,9 @@ func (s *Store) finishLocked(record *Exchange) {
 	// after every in-flight body write has committed its final byte counts.
 	record.Complete = record.pendingBytes == 0
 	record.DurationMS = max(0, time.Now().UnixMilli()-record.StartedAt)
+	if record.Timings != nil && !record.responseAt.IsZero() {
+		record.Timings.ReceiveMS = max(0, time.Since(record.responseAt).Milliseconds())
+	}
 	s.closeBodiesLocked(record)
 	s.persistLocked(record)
 }
@@ -697,9 +720,13 @@ func (s *Store) snapshot(id string) (*bodySnapshot, error) {
 		return nil, os.ErrNotExist
 	}
 	detail.Exchange = *record
+	detail.Timings = record.Timings.clone()
 	detail.bodies = nil
 	if !detail.Complete {
 		detail.DurationMS = max(0, time.Now().UnixMilli()-detail.StartedAt)
+		if detail.Timings != nil && !record.responseAt.IsZero() {
+			detail.Timings.ReceiveMS = max(0, time.Since(record.responseAt).Milliseconds())
+		}
 	}
 	for i, suffix := range []string{".request", ".response"} {
 		message := &detail.Request

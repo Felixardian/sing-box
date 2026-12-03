@@ -228,22 +228,24 @@ func (e *Engine) quicHandshakeFailure(metadata Metadata, phase string, err error
 // bodies, trailers, HTTP rewrites, scripts and response.TLS capture. Every UDP
 // transport is explicitly owned here; quic-go does not close supplied sockets.
 type http3Upstream struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	dial      PacketDialFunc
-	host      string
-	transport *http3.Transport
-	mu        sync.Mutex
-	closed    bool
-	primed    *quic.Conn
-	sockets   []*http3Socket
-	wg        sync.WaitGroup
-	once      sync.Once
+	ctx            context.Context
+	cancel         context.CancelFunc
+	dial           PacketDialFunc
+	host           string
+	transport      *http3.Transport
+	mu             sync.Mutex
+	closed         bool
+	primed         *quic.Conn
+	primeConnectMS int64
+	primeTLSMS     int64
+	sockets        []*http3Socket
+	wg             sync.WaitGroup
+	once           sync.Once
 }
 
 func newHTTP3Upstream(lifetime context.Context, dial PacketDialFunc, host string, roots *x509.CertPool, skipVerify bool) *http3Upstream {
 	ctx, cancel := context.WithCancel(lifetime)
-	result := &http3Upstream{ctx: ctx, cancel: cancel, dial: dial, host: host}
+	result := &http3Upstream{ctx: ctx, cancel: cancel, dial: dial, host: host, primeConnectMS: -1, primeTLSMS: -1}
 	result.transport = &http3.Transport{
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, ServerName: normalizeHost(host), RootCAs: roots,
 			NextProtos: []string{http3.NextProtoH3}, InsecureSkipVerify: skipVerify},
@@ -255,21 +257,26 @@ func newHTTP3Upstream(lifetime context.Context, dial PacketDialFunc, host string
 		result.mu.Lock()
 		prime := result.primed
 		result.primed = nil
+		connectMS, tlsMS := result.primeConnectMS, result.primeTLSMS
+		result.primeConnectMS, result.primeTLSMS = -1, -1
 		closed := result.closed
 		result.mu.Unlock()
 		if closed {
 			return nil, net.ErrClosed
 		}
 		if prime != nil && prime.Context().Err() == nil {
+			recordDialTiming(callCtx, connectMS, tlsMS, false)
 			return prime, nil
 		}
-		return result.open(callCtx, tlsConfig, config)
+		conn, openConnectMS, openTLSMS, err := result.open(callCtx, tlsConfig, config)
+		recordDialTiming(callCtx, openConnectMS, openTLSMS, true)
+		return conn, err
 	}
 	return result
 }
 
 func (t *http3Upstream) prime(ctx context.Context) (*quic.Conn, error) {
-	conn, err := t.open(ctx, t.transport.TLSClientConfig.Clone(), t.transport.QUICConfig.Clone())
+	conn, connectMS, tlsMS, err := t.open(ctx, t.transport.TLSClientConfig.Clone(), t.transport.QUICConfig.Clone())
 	if err != nil {
 		return nil, err
 	}
@@ -283,25 +290,26 @@ func (t *http3Upstream) prime(ctx context.Context) (*quic.Conn, error) {
 		return nil, net.ErrClosed
 	}
 	t.primed = conn
+	t.primeConnectMS, t.primeTLSMS = connectMS, tlsMS
 	t.mu.Unlock()
 	return conn, nil
 }
 
-func (t *http3Upstream) open(handshake context.Context, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, error) {
+func (t *http3Upstream) open(handshake context.Context, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, int64, int64, error) {
 	t.mu.Lock()
 	if t.closed || t.ctx.Err() != nil {
 		err := t.ctx.Err()
 		t.mu.Unlock()
 		if err != nil {
-			return nil, err
+			return nil, -1, -1, err
 		}
-		return nil, net.ErrClosed
+		return nil, -1, -1, net.ErrClosed
 	}
 	t.wg.Add(1)
 	t.mu.Unlock()
 	defer t.wg.Done()
 	if t.dial == nil {
-		return nil, errors.New("HTTP/3 requires a sing-box UDP route dialer")
+		return nil, -1, -1, errors.New("HTTP/3 requires a sing-box UDP route dialer")
 	}
 	// Keep route context values, but let the owned socket notify the peer before
 	// service cancellation tears down the selected UDP handler. Cancellation
@@ -311,7 +319,9 @@ func (t *http3Upstream) open(handshake context.Context, tlsConfig *tls.Config, c
 	defer stopRouteDial()
 	stopHandshake := context.AfterFunc(handshake, cancel)
 	defer stopHandshake()
+	dialStart := time.Now()
 	raw, address, err := t.dial(connCtx)
+	connectMS := max(0, time.Since(dialStart).Milliseconds())
 	if err != nil || raw == nil || address == nil || connCtx.Err() != nil {
 		stopHandshake()
 		cancel()
@@ -324,7 +334,7 @@ func (t *http3Upstream) open(handshake context.Context, tlsConfig *tls.Config, c
 				err = errors.New("UDP route returned no packet connection or peer")
 			}
 		}
-		return nil, err
+		return nil, connectMS, -1, err
 	}
 	socket := &http3Socket{PacketConn: raw, transport: &quic.Transport{Conn: raw}, cancel: cancel}
 	closeSocket := func() { _ = socket.Close() }
@@ -340,34 +350,36 @@ func (t *http3Upstream) open(handshake context.Context, tlsConfig *tls.Config, c
 		t.mu.Unlock()
 		_ = socket.Close()
 		if err != nil {
-			return nil, err
+			return nil, connectMS, -1, err
 		}
-		return nil, net.ErrClosed
+		return nil, connectMS, -1, net.ErrClosed
 	}
 	t.sockets = append(t.sockets, socket)
 	t.mu.Unlock()
 	context.AfterFunc(t.ctx, closeSocket)
+	tlsStart := time.Now()
 	conn, err := socket.transport.Dial(connCtx, address, tlsConfig, config)
+	tlsMS := max(0, time.Since(tlsStart).Milliseconds())
 	if err != nil {
 		_ = socket.Close()
-		return nil, err
+		return nil, connectMS, tlsMS, err
 	}
 	if !socket.setConn(conn) {
 		_ = socket.Close()
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-		return nil, net.ErrClosed
+		return nil, connectMS, tlsMS, net.ErrClosed
 	}
 	if !stopHandshake() || handshake.Err() != nil || connCtx.Err() != nil {
 		_ = socket.Close()
 		if err = handshake.Err(); err == nil {
 			err = connCtx.Err()
 		}
-		return nil, err
+		return nil, connectMS, tlsMS, err
 	}
 	// Use the QUIC lifetime once the handshake succeeded. Cancelling the HTTP
 	// request that opened a pooled connection must not terminate other streams.
 	context.AfterFunc(conn.Context(), closeSocket)
-	return conn, nil
+	return conn, connectMS, tlsMS, nil
 }
 
 func (t *http3Upstream) RoundTrip(request *http.Request) (*http.Response, error) {

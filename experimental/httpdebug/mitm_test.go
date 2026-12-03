@@ -522,7 +522,7 @@ func TestMITMDialDeadlineAndConnectionLifetime(t *testing.T) {
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		_, err := dialUpstreamTLS(context.Background(), ctx, func(ctx context.Context) (net.Conn, error) {
+		_, _, _, err := dialUpstreamTLS(context.Background(), ctx, func(ctx context.Context) (net.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}, "origin.test", nil, nil, false)
