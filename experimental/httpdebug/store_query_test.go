@@ -276,3 +276,87 @@ func TestCaptureQueryStructuredFiltersHeadersBodyAndSorting(t *testing.T) {
 		t.Fatalf("SelectHAR failed for structured body/header query: %v err=%v", harIDs, err)
 	}
 }
+
+func TestCaptureQueryFiltersStreamMessagesByParentDirectionOpcodeAndOldest(t *testing.T) {
+	store, baseReq := bodyTestStore(t)
+
+	handshakeReq := baseReq.Clone(baseReq.Context())
+	handshakeReq.URL, _ = baseReq.URL.Parse("https://ws.example.test/chat")
+	parentA := store.begin(Metadata{ConnectionID: "ws-conn-1", StreamID: "stream-a"}, handshakeReq, 4096)
+	store.response(parentA, &http.Response{
+		StatusCode: 101,
+		Proto:      "HTTP/1.1",
+		Header:     http.Header{"Upgrade": {"websocket"}},
+	})
+	store.finish(parentA)
+
+	parentB := store.begin(Metadata{ConnectionID: "ws-conn-2", StreamID: "stream-b"}, handshakeReq, 4096)
+	store.finish(parentB)
+
+	makeMsg := func(parent, stream, direction string, opcode int, startedAt int64, body []byte) string {
+		r := baseReq.Clone(baseReq.Context())
+		r.Method = "WS"
+		r.Proto = "WebSocket"
+		r.URL, _ = baseReq.URL.Parse("wss://ws.example.test/chat")
+		id := store.begin(Metadata{
+			ConnectionID: "ws-conn-1",
+			StreamID:     stream,
+			ParentID:     parent,
+			Direction:    direction,
+			Opcode:       opcode,
+		}, r, 4096)
+		store.appendBody(id, direction == "server", body)
+		store.mu.Lock()
+		store.records[id].StartedAt = startedAt
+		store.mu.Unlock()
+		store.finish(id)
+		return id
+	}
+
+	m1 := makeMsg(parentA, "stream-a", "client", webSocketText, 1000, []byte(`{"type":"hello","tag":"alpha"}`))
+	m2 := makeMsg(parentA, "stream-a", "server", webSocketBinary, 2000, []byte{0x01, 0x02, 0x03})
+	m3 := makeMsg(parentA, "stream-a", "server", webSocketText, 3000, []byte(`{"type":"reply","tag":"beta"}`))
+	_ = makeMsg(parentB, "stream-b", "client", webSocketText, 2500, []byte(`{"type":"other"}`))
+
+	assertIDs := func(name string, q CaptureQuery, want []string) {
+		t.Helper()
+		q.Limit = 20
+		page, err := store.Query(q)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if !slices.Equal(page.IDs, want) {
+			t.Fatalf("%s: got IDs %v, want %v", name, page.IDs, want)
+		}
+	}
+
+	assertIDs("parent newest", CaptureQuery{ParentID: parentA}, []string{m3, m2, m1})
+	assertIDs("parent oldest", CaptureQuery{ParentID: parentA, Sort: "Oldest"}, []string{m1, m2, m3})
+	assertIDs("direction server", CaptureQuery{ParentID: parentA, Direction: "server", Sort: "Oldest"}, []string{m2, m3})
+	assertIDs("direction client", CaptureQuery{ParentID: parentA, Direction: "client", Sort: "Oldest"}, []string{m1})
+	assertIDs("opcode binary", CaptureQuery{ParentID: parentA, Opcode: webSocketBinary, Sort: "Oldest"}, []string{m2})
+	assertIDs("opcode text", CaptureQuery{ParentID: parentA, Opcode: webSocketText, Sort: "Oldest"}, []string{m1, m3})
+	assertIDs("parent + body search", CaptureQuery{ParentID: parentA, Query: `body:"alpha"`, Sort: "Oldest"}, []string{m1})
+
+	// Pagination in Oldest order.
+	page, err := store.Query(CaptureQuery{ParentID: parentA, Sort: "Oldest", Offset: 1, Limit: 1})
+	if err != nil || !slices.Equal(page.IDs, []string{m2}) || page.Total != 3 || !page.HasMore {
+		t.Fatalf("expected paged oldest slice [%s] total=3 hasMore=true, got %+v err=%v", m2, page, err)
+	}
+
+	// Validation rejects unknown direction or opcode.
+	for _, invalid := range []CaptureQuery{
+		{Limit: 1, Direction: "both"},
+		{Limit: 1, Opcode: 9},
+	} {
+		if _, err := store.Query(invalid); err == nil {
+			t.Fatalf("expected validation error for %+v", invalid)
+		}
+	}
+
+	// DecodeCaptureQuery accepts parentId, direction, opcode.
+	decoded, err := DecodeCaptureQuery(`{"parentId":"p1","direction":"server","opcode":2,"sort":"Oldest","limit":50}`)
+	if err != nil || decoded.ParentID != "p1" || decoded.Direction != "server" || decoded.Opcode != 2 || decoded.Sort != "Oldest" {
+		t.Fatalf("unexpected decoded query: %+v err=%v", decoded, err)
+	}
+}

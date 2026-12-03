@@ -22,6 +22,9 @@ type CaptureQuery struct {
 	Filter       string            `json:"filter"`
 	Sort         string            `json:"sort"`
 	ConnectionID string            `json:"connectionId"`
+	ParentID     string            `json:"parentId"`
+	Direction    string            `json:"direction"`
+	Opcode       int               `json:"opcode"`
 	Offset       int               `json:"offset"`
 	Limit        int               `json:"limit"`
 	Parents      map[string]string `json:"parents"`
@@ -45,8 +48,14 @@ func (q CaptureQuery) validate(paged bool) error {
 	if q.Filter != "" && q.Filter != "All" && q.Filter != "Captured" && q.Filter != "Active" && q.Filter != "Finished" {
 		return errors.New("invalid capture activity filter")
 	}
-	if q.Sort != "" && q.Sort != "Created" && q.Sort != "Duration" && q.Sort != "Status" && q.Sort != "Speed" && q.Sort != "Upload" && q.Sort != "Download" {
+	if q.Sort != "" && q.Sort != "Created" && q.Sort != "Oldest" && q.Sort != "Duration" && q.Sort != "Status" && q.Sort != "Speed" && q.Sort != "Upload" && q.Sort != "Download" {
 		return errors.New("invalid capture activity sort")
+	}
+	if q.Direction != "" && !streamDirection(q.Direction) {
+		return errors.New("invalid capture stream direction")
+	}
+	if q.Opcode != 0 && q.Opcode != webSocketText && q.Opcode != webSocketBinary {
+		return errors.New("invalid capture stream opcode")
 	}
 	return nil
 }
@@ -88,6 +97,15 @@ func (q CaptureQuery) matches(r *Exchange, filter captureFilter, now int64) bool
 	if q.ConnectionID != "" && r.Metadata.ConnectionID != q.ConnectionID {
 		return false
 	}
+	if q.ParentID != "" && r.Metadata.ParentID != q.ParentID {
+		return false
+	}
+	if q.Direction != "" && r.Metadata.Direction != q.Direction {
+		return false
+	}
+	if q.Opcode != 0 && r.Metadata.Opcode != q.Opcode {
+		return false
+	}
 	active := !r.Complete && !r.DomainOnly
 	if q.Filter == "Active" && !active || q.Filter == "Finished" && active {
 		return false
@@ -120,6 +138,15 @@ func captureRank(r *Exchange, sort string, now int64) int64 {
 }
 
 func compareCaptures(a, b *Exchange, sort string, now int64) int {
+	if sort == "Oldest" {
+		if a.StartedAt < b.StartedAt {
+			return -1
+		}
+		if a.StartedAt > b.StartedAt {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	}
 	ar, br := captureRank(a, sort, now), captureRank(b, sort, now)
 	if ar > br {
 		return -1
