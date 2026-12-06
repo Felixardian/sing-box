@@ -313,7 +313,7 @@ func installScriptStorage(vm *goja.Runtime, ctx context.Context, store *scriptSt
 		"write": func(call goja.FunctionCall) goja.Value {
 			key := keyValue(call.Argument(1))
 			var data *string
-			if value := call.Argument(0); !missingScriptValue(value) {
+			if value := call.Argument(0); !missingScriptValue(value) && !goja.IsNull(value) {
 				var text string
 				if value.ExportType() == reflect.TypeFor[string]() {
 					text = value.String()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dop251/goja"
 )
 
 func testScriptStore(t *testing.T) *scriptStore {
@@ -400,5 +403,29 @@ func TestScriptStorageManagementListDeleteClear(t *testing.T) {
 	listed, err = ListScriptStorage(directory)
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("ClearScriptStorage unexpected: %+v %v", listed, err)
+	}
+}
+
+func TestPersistentStoreWriteNullAndUndefinedDeleteKey(t *testing.T) {
+	directory := t.TempDir()
+	store, err := openScriptStore(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := goja.New()
+	installScriptStorage(vm, context.Background(), store, "ns", "label")
+	if _, err := vm.RunString(`
+		if (!$persistentStore.write('v1', 'k1')) throw Error('write string');
+		if (!$persistentStore.write(42, 'k2')) throw Error('write number');
+		if ($persistentStore.read('k2') !== '42') throw Error('read number');
+		if (!$persistentStore.write(null, 'k1')) throw Error('delete null');
+		if ($persistentStore.read('k1') !== null) throw Error('read deleted null');
+		if (!$persistentStore.write(undefined, 'k2')) throw Error('delete undefined');
+		if ($persistentStore.read('k2') !== null) throw Error('read deleted undefined');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "ns.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected empty namespace file to be deleted, stat err=%v", err)
 	}
 }

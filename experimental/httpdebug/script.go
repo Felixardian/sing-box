@@ -127,7 +127,7 @@ func scriptNetworkObject(snapshot ScriptNetworkSnapshot) map[string]any {
 }
 
 func scriptOptionalString(value goja.Value) string {
-	if missingScriptValue(value) {
+	if missingScriptValue(value) || goja.IsNull(value) {
 		return ""
 	}
 	return strings.ToValidUTF8(value.String(), "")
@@ -260,11 +260,11 @@ func executeScript(parent context.Context, program *goja.Program, label, kind st
 			subtitle := scriptOptionalString(call.Argument(1))
 			body := scriptOptionalString(call.Argument(2))
 			var link string
-			if extra := call.Argument(3); !missingScriptValue(extra) {
+			if extra := call.Argument(3); !missingScriptValue(extra) && !goja.IsNull(extra) {
 				if obj, ok := extra.(*goja.Object); ok {
-					if u := obj.Get("url"); !missingScriptValue(u) {
+					if u := obj.Get("url"); !missingScriptValue(u) && !goja.IsNull(u) {
 						link = scriptOptionalString(u)
-					} else if u := obj.Get("open-url"); !missingScriptValue(u) {
+					} else if u := obj.Get("open-url"); !missingScriptValue(u) && !goja.IsNull(u) {
 						link = scriptOptionalString(u)
 					}
 				} else {
