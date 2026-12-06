@@ -182,13 +182,13 @@ func runHTTPScript(request *http.Request, response *http.Response, script *compi
 			installScriptStorage(vm, ctx, environment.storage, script.options.StorageNamespace, script.label, key)
 			requestValue := map[string]any{"url": request.URL.String(), "method": request.Method,
 				"headers": scriptHeaders(vm, request.Header, request.Host, script.options.FullHeaders), "id": id}
-			if response == nil && script.options.RequiresBody {
+			if response == nil && script.options.RequiresBody && len(data) > 0 {
 				requestValue["body"] = scriptBodyValue(vm, data, script.options.BinaryBody)
 			}
 			_ = vm.Set("$request", requestValue)
 			if response != nil {
 				value := map[string]any{"status": response.StatusCode, "headers": scriptHeaders(vm, response.Header, "", script.options.FullHeaders)}
-				if script.options.RequiresBody {
+				if script.options.RequiresBody && len(data) > 0 {
 					value["body"] = scriptBodyValue(vm, data, script.options.BinaryBody)
 				}
 				_ = vm.Set("$response", value)

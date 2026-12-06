@@ -330,34 +330,13 @@ func TestHeaderOnlyScriptHTTPDoesNotUseFormerGlobalBodyQuota(t *testing.T) {
 	}
 }
 
-func TestHTTPScriptEmptyBodyChainingAndSurgeAPIs(t *testing.T) {
-	t.Run("empty body is string or empty Uint8Array", func(t *testing.T) {
-		for _, binary := range []bool{false, true} {
-			check := `if($request.body !== '') throw Error('expected empty string'); $done();`
-			if binary {
-				check = `if(!($request.body instanceof Uint8Array) || $request.body.length !== 0) throw Error('expected empty Uint8Array'); $done();`
-			}
-			rule := httpAPIScript(t, HTTPScript{Phase: "request", RequiresBody: true, BinaryBody: binary, Source: check})
-			req, _ := http.NewRequest("POST", "http://example.test/empty", nil)
-			if _, err := runHTTPScript(req, nil, rule, "id1", nil, scriptEnvironment{}, func(string) {}); err != nil {
-				t.Fatalf("request empty body binary=%v: %v", binary, err)
-			}
-			respCheck := strings.ReplaceAll(check, "$request.body", "$response.body")
-			respRule := httpAPIScript(t, HTTPScript{Phase: "response", RequiresBody: true, BinaryBody: binary, Source: respCheck})
-			resp := localRewriteResponse(req, 200, make(http.Header), nil)
-			defer resp.Body.Close()
-			if _, err := runHTTPScript(req, resp, respRule, "id2", nil, scriptEnvironment{}, func(string) {}); err != nil {
-				t.Fatalf("response empty body binary=%v: %v", binary, err)
-			}
-		}
-	})
-
+func TestHTTPScriptChainingAndSurgeAPIs(t *testing.T) {
 	t.Run("multiple HTTP scripts chain in order", func(t *testing.T) {
 		encoded, _ := json.Marshal(ScriptsConfig{HTTP: []HTTPScript{
-			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: `$done({url:'http://second.test/chained', headers:{'X-First':'1'}, body:$request.body+'+1'});`},
-			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: `if($request.headers['X-First']!=='1' || $request.body!=='init+1') throw Error('chain lost'); $done({headers:{'X-First':'1','X-Second':'2'}, body:$request.body+'+2'});`},
-			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "response", RequiresBody: true, Source: `$done({headers:{'X-R1':'a'}, body:$response.body+'-a'});`},
-			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "response", RequiresBody: true, Source: `if($response.headers['X-R1']!=='a' || $response.body!=='orig-a') throw Error('resp chain lost'); $done({status:201, headers:{'X-R1':'a','X-R2':'b'}, body:$response.body+'-b'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: `$done({url:'http://second.test/chained', headers:Object.assign({},$request.headers,{'X-First':'1'}), body:$request.body+'+1'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: `if($request.headers['X-First']!=='1' || $request.body!=='init+1') throw Error('chain lost'); $done({headers:Object.assign({},$request.headers,{'X-Second':'2'}), body:$request.body+'+2'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "response", RequiresBody: true, Source: `$done({headers:Object.assign({},$response.headers,{'X-R1':'a'}), body:$response.body+'-a'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "response", RequiresBody: true, Source: `if($response.headers['X-R1']!=='a' || $response.body!=='orig-a') throw Error('resp chain lost'); $done({status:201, headers:Object.assign({},$response.headers,{'X-R2':'b'}), body:$response.body+'-b'});`},
 		}})
 		scripts := scriptProgram(t, string(encoded))
 		program := &httpProgram{RewriteProgram: &RewriteProgram{}, scripts: scripts}
