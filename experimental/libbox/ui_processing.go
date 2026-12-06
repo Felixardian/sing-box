@@ -23,6 +23,38 @@ type uiProcessingState struct {
 	unregister func()
 }
 
+// UIScriptNotificationHandler receives $notification.post() calls from running scripts.
+type UIScriptNotificationHandler interface {
+	OnScriptNotification(title string, subtitle string, body string, url string)
+}
+
+func SetUIScriptNotificationHandler(handler UIScriptNotificationHandler) {
+	if handler == nil {
+		httpdebug.SetScriptNotifier(nil)
+		return
+	}
+	httpdebug.SetScriptNotifier(func(title, subtitle, body, link string) {
+		handler.OnScriptNotification(title, subtitle, body, link)
+	})
+}
+
+func ListUIScriptStorage(directory string) (string, error) {
+	items, err := httpdebug.ListScriptStorage(directory)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(items)
+	return string(encoded), err
+}
+
+func DeleteUIScriptStorage(directory, namespace, key string) error {
+	return httpdebug.DeleteScriptStorage(directory, namespace, key)
+}
+
+func ClearUIScriptStorage(directory string) error {
+	return httpdebug.ClearScriptStorage(directory)
+}
+
 // UIScriptTask is tied to the processing instance whose profile the Android
 // host admitted. Run waits on IO; Close only signals cancellation.
 type UIScriptTask struct {
@@ -192,6 +224,43 @@ func (s *CommandServer) activateUIProcessing(prepared *httpdebug.PreparedProcess
 			}
 		}
 		return ""
+	})
+	prepared.SetNetworkResolver(func() httpdebug.ScriptNetworkSnapshot {
+		if s.Instance() != instance {
+			return httpdebug.ScriptNetworkSnapshot{}
+		}
+		network := instance.Box().Network()
+		current := network.DefaultNetworkInterface()
+		if current == nil {
+			return httpdebug.ScriptNetworkSnapshot{Type: "none"}
+		}
+		snapshot := httpdebug.ScriptNetworkSnapshot{
+			Interface: current.Name,
+			Type:      current.Type.String(),
+			DNS:       slices.Clone(current.DNSServers),
+			Expensive: current.Expensive,
+		}
+		for _, prefix := range current.Addresses {
+			addr := prefix.Addr().Unmap()
+			if !addr.IsValid() || addr.IsUnspecified() {
+				continue
+			}
+			if addr.Is4() && snapshot.V4Primary == "" {
+				snapshot.V4Primary = addr.String()
+			} else if addr.Is6() && !addr.IsLinkLocalUnicast() && snapshot.V6Primary == "" {
+				snapshot.V6Primary = addr.WithZone("").String()
+			}
+		}
+		for _, gateway := range current.Gateways {
+			if gateway.Is4() && !gateway.IsUnspecified() {
+				snapshot.V4Router = gateway.String()
+				break
+			}
+		}
+		wifi := network.WIFIState()
+		snapshot.SSID = wifi.SSID
+		snapshot.BSSID = wifi.BSSID
+		return snapshot
 	})
 	event := httpdebug.ScriptEventEngineStarted
 	if reloading {

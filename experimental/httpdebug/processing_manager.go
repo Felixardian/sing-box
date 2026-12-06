@@ -25,6 +25,7 @@ type PreparedProcessing struct {
 	directory        string
 	profileDirectory string
 	gateway          func() string
+	network          func() ScriptNetworkSnapshot
 }
 
 func (p *PreparedProcessing) SetProfileDirectory(directory string) {
@@ -35,6 +36,11 @@ func (p *PreparedProcessing) SetProfileDirectory(directory string) {
 func (p *PreparedProcessing) SetGatewayResolver(resolve func() string) {
 	if p != nil {
 		p.gateway = resolve
+	}
+}
+func (p *PreparedProcessing) SetNetworkResolver(resolve func() ScriptNetworkSnapshot) {
+	if p != nil {
+		p.network = resolve
 	}
 }
 
@@ -157,7 +163,7 @@ func ActivateProcessing(prepared *PreparedProcessing, dial RewriteDialFunc, root
 			}
 		}
 		prepared.resources = newProcessingResources(next.ctx, prepared.directory, prepared.profileDirectory, dial, roots, sources)
-		next.scriptEnvironment = scriptEnvironment{dial: dial, roots: roots, gateway: prepared.gateway, resources: prepared.resources}
+		next.scriptEnvironment = scriptEnvironment{dial: dial, roots: roots, gateway: prepared.gateway, network: prepared.network, resources: prepared.resources}
 		if prepared.scripts != nil {
 			next.scriptEnvironment.storage = prepared.scripts.storage
 			prepared.scripts.resources = prepared.resources

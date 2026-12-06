@@ -251,7 +251,11 @@ func runTaskScript(parent context.Context, job compiledTask, bodyLimit int64, en
 				if manual {
 					name = "manually"
 				}
-				_ = vm.Set("$event", map[string]any{"name": name, "data": map[string]any{}})
+				eventData := map[string]any{}
+				if environment.network != nil && (job.event == ScriptEventNetworkChanged || manual) {
+					eventData = scriptNetworkObject(environment.network())
+				}
+				_ = vm.Set("$event", map[string]any{"name": name, "data": eventData})
 			}
 			cleanup = installScriptHTTP(vm, ctx, environment.dial, environment.roots, bodyLimit, job.client)
 			key := job.storageKey
@@ -276,7 +280,7 @@ func runTaskScript(parent context.Context, job compiledTask, bodyLimit int64, en
 			}
 			output.Result = encoded.String()
 			return nil
-		}, scriptRunInfo{name: job.options.Name, note: func(line string) {
+		}, scriptRunInfo{name: job.options.Name, network: environment.network, note: func(line string) {
 			if manual {
 				output.Logs = append(output.Logs, line)
 			}

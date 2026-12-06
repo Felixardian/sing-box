@@ -252,6 +252,10 @@ func TestPersistentStoreAPIIsScopedSharedWithCronAndHasNoCallQuota(t *testing.T)
 	if err := run("shared", `if($persistentStore.read('key')!==null) throw Error('missing');
 		if(!$persistentStore.write('','empty') || $persistentStore.read('empty')!=='') throw Error('empty');
 		if(!$persistentStore.write(null,'empty') || $persistentStore.read('empty')!==null) throw Error('delete');
+		if(!$persistentStore.write(42,'num') || $persistentStore.read('num')!=='42') throw Error('num');
+		if(!$persistentStore.write(true,'flag') || $persistentStore.read('flag')!=='true') throw Error('bool');
+		if(!$persistentStore.write(undefined,'num') || $persistentStore.read('num')!==null) throw Error('undef delete');
+		if(!$persistentStore.write(undefined,'flag') || $persistentStore.read('flag')!==null) throw Error('undef delete flag');
 		if(!$persistentStore.write('http','key')) throw Error('write'); $done();`); err != nil {
 		t.Fatal(err)
 	}
@@ -360,4 +364,41 @@ func TestScriptStorageSurvivesPreparationReloadAndCaptureClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectScriptValue(t, reopened, "stable", "key", "written-after-prepare", true)
+}
+
+func TestScriptStorageManagementListDeleteClear(t *testing.T) {
+	directory := t.TempDir()
+	store, err := openScriptStore(filepath.Join(directory, "script-storage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeScriptValue(t, store, "alpha", "k1", "v1")
+	storeScriptValue(t, store, "alpha", "k2", "v2")
+	storeScriptValue(t, store, "beta", "only", "val")
+
+	listed, err := ListScriptStorage(directory)
+	if err != nil || len(listed) != 2 || listed[0].Namespace != "alpha" || len(listed[0].Entries) != 2 || listed[1].Namespace != "beta" {
+		t.Fatalf("ListScriptStorage unexpected: %+v %v", listed, err)
+	}
+	if err := DeleteScriptStorage(directory, "alpha", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = ListScriptStorage(directory)
+	if err != nil || len(listed) != 2 || len(listed[0].Entries) != 1 || listed[0].Entries[0].Key != "k2" {
+		t.Fatalf("DeleteScriptStorage single key unexpected: %+v %v", listed, err)
+	}
+	if err := DeleteScriptStorage(directory, "beta", ""); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = ListScriptStorage(directory)
+	if err != nil || len(listed) != 1 || listed[0].Namespace != "alpha" {
+		t.Fatalf("DeleteScriptStorage namespace unexpected: %+v %v", listed, err)
+	}
+	if err := ClearScriptStorage(directory); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = ListScriptStorage(directory)
+	if err != nil || len(listed) != 0 {
+		t.Fatalf("ClearScriptStorage unexpected: %+v %v", listed, err)
+	}
 }

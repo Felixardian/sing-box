@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -312,11 +313,15 @@ func installScriptStorage(vm *goja.Runtime, ctx context.Context, store *scriptSt
 		"write": func(call goja.FunctionCall) goja.Value {
 			key := keyValue(call.Argument(1))
 			var data *string
-			if value := call.Argument(0); !goja.IsNull(value) {
-				if value.ExportType() != reflect.TypeFor[string]() {
-					panic(vm.NewTypeError("storage value must be a string or null (delete)"))
+			if value := call.Argument(0); !missingScriptValue(value) {
+				var text string
+				if value.ExportType() == reflect.TypeFor[string]() {
+					text = value.String()
+				} else if _, ok := value.(*goja.Object); ok {
+					text = scriptLogValue(vm, value)
+				} else {
+					text = value.String()
 				}
-				text := value.String()
 				data = &text
 			}
 			err := check()
@@ -330,4 +335,137 @@ func installScriptStorage(vm *goja.Runtime, ctx context.Context, store *scriptSt
 			return vm.ToValue(err == nil)
 		},
 	})
+}
+
+type ScriptStorageEntry struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	Bytes int    `json:"bytes"`
+}
+
+type ScriptStorageNamespaceSummary struct {
+	Namespace string               `json:"namespace"`
+	Bytes     int                  `json:"bytes"`
+	Entries   []ScriptStorageEntry `json:"entries"`
+}
+
+func (s *scriptStore) snapshot(ctx context.Context) ([]ScriptStorageNamespaceSummary, error) {
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-s.gate }()
+	names := make([]string, 0, len(s.namespaces))
+	for name := range s.namespaces {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	result := make([]ScriptStorageNamespaceSummary, 0, len(names))
+	for _, name := range names {
+		ns := s.namespaces[name]
+		keys := make([]string, 0, len(ns.values))
+		for key := range ns.values {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		entries := make([]ScriptStorageEntry, 0, len(keys))
+		for _, key := range keys {
+			val := ns.values[key]
+			entries = append(entries, ScriptStorageEntry{Key: key, Value: val, Bytes: len(val)})
+		}
+		result = append(result, ScriptStorageNamespaceSummary{
+			Namespace: name,
+			Bytes:     ns.bytes,
+			Entries:   entries,
+		})
+	}
+	return result, nil
+}
+
+func (s *scriptStore) deleteNamespace(ctx context.Context, namespace string) error {
+	if err := validateStorageNamespace(namespace); err != nil || namespace == "" {
+		return errors.New("invalid storage namespace")
+	}
+	if err := s.lock(ctx); err != nil {
+		return err
+	}
+	defer func() { <-s.gate }()
+	old, exists := s.namespaces[namespace]
+	if !exists {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(s.directory, namespace+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	delete(s.namespaces, namespace)
+	s.totalBytes -= old.bytes
+	return nil
+}
+
+func (s *scriptStore) clearAll(ctx context.Context) error {
+	if err := s.lock(ctx); err != nil {
+		return err
+	}
+	defer func() { <-s.gate }()
+	for namespace := range s.namespaces {
+		if err := os.Remove(filepath.Join(s.directory, namespace+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	clear(s.namespaces)
+	s.totalBytes = 0
+	return nil
+}
+
+func openStorageForManagement(directory string) (*scriptStore, bool, error) {
+	storageDir := filepath.Join(directory, "script-storage")
+	managerMu.Lock()
+	defer managerMu.Unlock()
+	if store != nil && store.scriptStorage != nil && filepath.Clean(store.scriptStorage.directory) == filepath.Clean(storageDir) {
+		return store.scriptStorage, true, nil
+	}
+	info, err := os.Lstat(storageDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !info.IsDir() {
+		return nil, false, errors.New("script storage directory must not be a symlink")
+	}
+	loaded, err := openScriptStore(storageDir)
+	if err != nil {
+		return nil, false, err
+	}
+	if store != nil && filepath.Clean(store.directory) == filepath.Clean(directory) {
+		store.scriptStorage = loaded
+	}
+	return loaded, false, nil
+}
+
+func ListScriptStorage(directory string) ([]ScriptStorageNamespaceSummary, error) {
+	s, _, err := openStorageForManagement(directory)
+	if err != nil || s == nil {
+		return []ScriptStorageNamespaceSummary{}, err
+	}
+	return s.snapshot(context.Background())
+}
+
+func DeleteScriptStorage(directory, namespace, key string) error {
+	s, _, err := openStorageForManagement(directory)
+	if err != nil || s == nil {
+		return err
+	}
+	if key == "" {
+		return s.deleteNamespace(context.Background(), namespace)
+	}
+	return s.write(context.Background(), namespace, key, nil)
+}
+
+func ClearScriptStorage(directory string) error {
+	s, _, err := openStorageForManagement(directory)
+	if err != nil || s == nil {
+		return err
+	}
+	return s.clearAll(context.Background())
 }

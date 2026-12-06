@@ -329,3 +329,85 @@ func TestHeaderOnlyScriptHTTPDoesNotUseFormerGlobalBodyQuota(t *testing.T) {
 		t.Fatalf("former global quota skipped script HTTP or leaked work: %v", err)
 	}
 }
+
+func TestHTTPScriptEmptyBodyChainingAndSurgeAPIs(t *testing.T) {
+	t.Run("empty body is string or empty Uint8Array", func(t *testing.T) {
+		for _, binary := range []bool{false, true} {
+			check := `if($request.body !== '') throw Error('expected empty string'); $done();`
+			if binary {
+				check = `if(!($request.body instanceof Uint8Array) || $request.body.length !== 0) throw Error('expected empty Uint8Array'); $done();`
+			}
+			rule := httpAPIScript(t, HTTPScript{Phase: "request", RequiresBody: true, BinaryBody: binary, Source: check})
+			req, _ := http.NewRequest("POST", "http://example.test/empty", nil)
+			if _, err := runHTTPScript(req, nil, rule, "id1", nil, scriptEnvironment{}, func(string) {}); err != nil {
+				t.Fatalf("request empty body binary=%v: %v", binary, err)
+			}
+			respCheck := strings.ReplaceAll(check, "$request.body", "$response.body")
+			respRule := httpAPIScript(t, HTTPScript{Phase: "response", RequiresBody: true, BinaryBody: binary, Source: respCheck})
+			resp := localRewriteResponse(req, 200, make(http.Header), nil)
+			defer resp.Body.Close()
+			if _, err := runHTTPScript(req, resp, respRule, "id2", nil, scriptEnvironment{}, func(string) {}); err != nil {
+				t.Fatalf("response empty body binary=%v: %v", binary, err)
+			}
+		}
+	})
+
+	t.Run("multiple HTTP scripts chain in order", func(t *testing.T) {
+		encoded, _ := json.Marshal(ScriptsConfig{HTTP: []HTTPScript{
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: `$done({url:'http://second.test/chained', headers:{'X-First':'1'}, body:$request.body+'+1'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: `if($request.headers['X-First']!=='1' || $request.body!=='init+1') throw Error('chain lost'); $done({headers:{'X-First':'1','X-Second':'2'}, body:$request.body+'+2'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "response", RequiresBody: true, Source: `$done({headers:{'X-R1':'a'}, body:$response.body+'-a'});`},
+			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "response", RequiresBody: true, Source: `if($response.headers['X-R1']!=='a' || $response.body!=='orig-a') throw Error('resp chain lost'); $done({status:201, headers:{'X-R1':'a','X-R2':'b'}, body:$response.body+'-b'});`},
+		}})
+		scripts := scriptProgram(t, string(encoded))
+		program := &httpProgram{RewriteProgram: &RewriteProgram{}, scripts: scripts}
+		req, _ := http.NewRequest("POST", "http://first.test/start", strings.NewReader("init"))
+		if local, err := program.request(req, "c1", req.URL.String(), func(string) {}); err != nil || local != nil {
+			t.Fatalf("chained request failed: %v %v", local, err)
+		}
+		if req.Host != "second.test" || req.Header.Get("X-Second") != "2" {
+			t.Fatalf("chained request state wrong: host=%q headers=%v", req.Host, req.Header)
+		}
+		reqBody, _ := io.ReadAll(req.Body)
+		req.Body.Close()
+		if string(reqBody) != "init+1+2" {
+			t.Fatalf("chained request body=%q", reqBody)
+		}
+		resp := localRewriteResponse(req, 200, make(http.Header), []byte("orig"))
+		if err := program.response(req, resp, "c1", req.URL.String(), func(string) {}); err != nil {
+			resp.Body.Close()
+			t.Fatalf("chained response failed: %v", err)
+		}
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 201 || resp.Header.Get("X-R2") != "b" || string(respBody) != "orig-a-b" {
+			t.Fatalf("chained response wrong: %d %v %q", resp.StatusCode, resp.Header, respBody)
+		}
+	})
+
+	t.Run("environment notification network and event data", func(t *testing.T) {
+		var gotTitle, gotSub, gotBody, gotURL string
+		SetScriptNotifier(func(title, subtitle, body, link string) {
+			gotTitle, gotSub, gotBody, gotURL = title, subtitle, body, link
+		})
+		defer SetScriptNotifier(nil)
+		env := scriptEnvironment{network: func() ScriptNetworkSnapshot {
+			return ScriptNetworkSnapshot{Interface: "wlan0", Type: "wifi", SSID: "Office", V4Primary: "192.168.1.5", V4Router: "192.168.1.1", DNS: []string{"1.1.1.1"}}
+		}}
+		encoded, _ := json.Marshal(ScriptsConfig{Event: []EventScript{{
+			Name: "net", Event: ScriptEventNetworkChanged,
+			Source: `if($environment.system!=='Android' || !$environment.language) throw Error('env');
+				if($network.wifi.ssid!=='Office' || $network.v4.primaryAddress!=='192.168.1.5' || $event.data.type!=='wifi') throw Error('network');
+				$notification.post('Title','Sub','Body',{url:'https://example.test'});
+				$done({ssid:$network.wifi.ssid});`,
+		}}})
+		program := scriptProgram(t, string(encoded))
+		out, err := runTaskScript(context.Background(), program.event[0], 0, env, true)
+		if err != nil || out.Result != `{"ssid":"Office"}` {
+			t.Fatalf("event script failed: %+v %v", out, err)
+		}
+		if gotTitle != "Title" || gotSub != "Sub" || gotBody != "Body" || gotURL != "https://example.test" {
+			t.Fatalf("notification mismatch: %q %q %q %q", gotTitle, gotSub, gotBody, gotURL)
+		}
+	})
+}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
@@ -30,8 +31,106 @@ var errScriptAbort = errors.New("HTTP processing aborted by script")
 type scriptResultError struct{ error }
 
 type scriptRunInfo struct {
-	name string
-	note func(string)
+	name    string
+	note    func(string)
+	network func() ScriptNetworkSnapshot
+}
+
+type ScriptNetworkSnapshot struct {
+	Interface string   `json:"interface,omitempty"`
+	Type      string   `json:"type,omitempty"`
+	SSID      string   `json:"ssid,omitempty"`
+	BSSID     string   `json:"bssid,omitempty"`
+	V4Primary string   `json:"v4Primary,omitempty"`
+	V4Router  string   `json:"v4Router,omitempty"`
+	V6Primary string   `json:"v6Primary,omitempty"`
+	DNS       []string `json:"dns,omitempty"`
+	Expensive bool     `json:"expensive,omitempty"`
+}
+
+var (
+	scriptNotifierMu sync.RWMutex
+	scriptNotifier   func(title, subtitle, body, link string)
+)
+
+func SetScriptNotifier(fn func(title, subtitle, body, link string)) {
+	scriptNotifierMu.Lock()
+	scriptNotifier = fn
+	scriptNotifierMu.Unlock()
+}
+
+func dispatchScriptNotification(title, subtitle, body, link string) {
+	scriptNotifierMu.RLock()
+	fn := scriptNotifier
+	scriptNotifierMu.RUnlock()
+	if fn != nil {
+		fn(title, subtitle, body, link)
+	}
+}
+
+func scriptNetworkObject(snapshot ScriptNetworkSnapshot) map[string]any {
+	v4 := map[string]any{
+		"primaryAddress":   nil,
+		"primaryInterface": nil,
+		"primaryRouter":    nil,
+	}
+	if snapshot.V4Primary != "" {
+		v4["primaryAddress"] = snapshot.V4Primary
+		if snapshot.Interface != "" {
+			v4["primaryInterface"] = snapshot.Interface
+		}
+	}
+	if snapshot.V4Router != "" {
+		v4["primaryRouter"] = snapshot.V4Router
+	}
+	v6 := map[string]any{
+		"primaryAddress":   nil,
+		"primaryInterface": nil,
+	}
+	if snapshot.V6Primary != "" {
+		v6["primaryAddress"] = snapshot.V6Primary
+		if snapshot.Interface != "" {
+			v6["primaryInterface"] = snapshot.Interface
+		}
+	}
+	wifi := map[string]any{"ssid": nil, "bssid": nil}
+	if snapshot.SSID != "" {
+		wifi["ssid"] = snapshot.SSID
+	}
+	if snapshot.BSSID != "" {
+		wifi["bssid"] = snapshot.BSSID
+	}
+	cellular := map[string]any{"carrier": nil, "radio": nil}
+	if snapshot.Type == "cellular" {
+		cellular["radio"] = "cellular"
+	}
+	dns := make([]any, 0, len(snapshot.DNS))
+	for _, server := range snapshot.DNS {
+		if server != "" {
+			dns = append(dns, server)
+		}
+	}
+	networkType := snapshot.Type
+	if networkType == "" {
+		networkType = "none"
+	}
+	return map[string]any{
+		"v4":            v4,
+		"v6":            v6,
+		"wifi":          wifi,
+		"cellular-data": cellular,
+		"dns":           dns,
+		"type":          networkType,
+		"interface":     snapshot.Interface,
+		"expensive":     snapshot.Expensive,
+	}
+}
+
+func scriptOptionalString(value goja.Value) string {
+	if missingScriptValue(value) {
+		return ""
+	}
+	return strings.ToValidUTF8(value.String(), "")
 }
 
 type scriptResult struct {
@@ -68,7 +167,7 @@ func runHTTPScript(request *http.Request, response *http.Response, script *compi
 	}
 	cleanup := func() {}
 	defer func() { cleanup() }()
-	info := scriptRunInfo{name: script.options.Name}
+	info := scriptRunInfo{name: script.options.Name, network: environment.network}
 	if script.options.Debug {
 		info.note = note
 	}
@@ -83,13 +182,13 @@ func runHTTPScript(request *http.Request, response *http.Response, script *compi
 			installScriptStorage(vm, ctx, environment.storage, script.options.StorageNamespace, script.label, key)
 			requestValue := map[string]any{"url": request.URL.String(), "method": request.Method,
 				"headers": scriptHeaders(vm, request.Header, request.Host, script.options.FullHeaders), "id": id}
-			if response == nil && script.options.RequiresBody && len(data) > 0 {
+			if response == nil && script.options.RequiresBody {
 				requestValue["body"] = scriptBodyValue(vm, data, script.options.BinaryBody)
 			}
 			_ = vm.Set("$request", requestValue)
 			if response != nil {
 				value := map[string]any{"status": response.StatusCode, "headers": scriptHeaders(vm, response.Header, "", script.options.FullHeaders)}
-				if script.options.RequiresBody && len(data) > 0 {
+				if script.options.RequiresBody {
 					value["body"] = scriptBodyValue(vm, data, script.options.BinaryBody)
 				}
 				_ = vm.Set("$response", value)
@@ -133,7 +232,11 @@ func executeScript(parent context.Context, program *goja.Program, label, kind st
 	running.Add(1)
 	defer running.Add(-1)
 	vm := goja.New()
-	_ = vm.Set("$environment", map[string]string{"surge-version": "B-box"})
+	_ = vm.Set("$environment", map[string]string{
+		"surge-version": "B-box",
+		"system":        "Android",
+		"language":      "en",
+	})
 	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
 	defer stop()
 	if argument != "" {
@@ -146,6 +249,47 @@ func executeScript(parent context.Context, program *goja.Program, label, kind st
 			info.name = label
 		}
 	}
+	var snapshot ScriptNetworkSnapshot
+	if info.network != nil {
+		snapshot = info.network()
+	}
+	_ = vm.Set("$network", scriptNetworkObject(snapshot))
+	_ = vm.Set("$notification", map[string]any{
+		"post": func(call goja.FunctionCall) goja.Value {
+			title := scriptOptionalString(call.Argument(0))
+			subtitle := scriptOptionalString(call.Argument(1))
+			body := scriptOptionalString(call.Argument(2))
+			var link string
+			if extra := call.Argument(3); !missingScriptValue(extra) {
+				if obj, ok := extra.(*goja.Object); ok {
+					if u := obj.Get("url"); !missingScriptValue(u) {
+						link = scriptOptionalString(u)
+					} else if u := obj.Get("open-url"); !missingScriptValue(u) {
+						link = scriptOptionalString(u)
+					}
+				} else {
+					link = scriptOptionalString(extra)
+				}
+			}
+			parts := make([]string, 0, 3)
+			for _, part := range []string{title, subtitle, body} {
+				if strings.TrimSpace(part) != "" {
+					parts = append(parts, strings.TrimSpace(part))
+				}
+			}
+			summary := strings.Join(parts, " · ")
+			if summary == "" {
+				summary = "(empty)"
+			}
+			line := label + ": [notification] " + summary
+			writeLog("info", line)
+			if info.note != nil {
+				info.note(line)
+			}
+			dispatchScriptNotification(title, subtitle, body, link)
+			return goja.Undefined()
+		},
+	})
 	_ = vm.Set("$script", map[string]any{"name": info.name, "type": kind, "binaryBodyMode": binary, "startTime": float64(time.Now().UnixMilli()) / 1000, "sessionID": rand.Text()})
 	cleanupUtils := installScriptUtils(vm, ctx)
 	defer cleanupUtils()

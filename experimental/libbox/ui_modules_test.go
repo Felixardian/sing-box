@@ -69,7 +69,7 @@ func TestUINativeModuleLifecycle(t *testing.T) {
 	if options.Experimental.Scripts.Enabled || options.Experimental.HTTPRewrite.Enabled || options.Experimental.MITM.Enabled || options.Experimental.HTTPRewrite.MaxBodyBytes != 9007199254740993 {
 		t.Fatal(expanded)
 	}
-	if !slices.Equal(options.Experimental.MITM.Hosts, []string{"base.test", "native.test"}) || len(options.Experimental.Scripts.Generic) != 2 || options.Experimental.Scripts.Generic[0].Name != "base" {
+	if !slices.Equal(options.Experimental.MITM.Hosts, []string{"native.test", "base.test"}) || len(options.Experimental.Scripts.Generic) != 2 || options.Experimental.Scripts.Generic[0].Name != "base" {
 		t.Fatal(expanded)
 	}
 	again, err := effectiveModuleConfig(baseContext(nil), expanded)
@@ -342,6 +342,9 @@ func TestUINativeModuleScriptOrdering(t *testing.T) {
 			t.Fatal(kind, names)
 		}
 	}
+	if value.Generic[0].StorageNamespace != "" || value.Generic[1].StorageNamespace == "" || value.Generic[2].StorageNamespace == "" || value.Generic[1].StorageNamespace == value.Generic[2].StorageNamespace {
+		t.Fatalf("module script storage namespaces were not isolated: %+v", value.Generic)
+	}
 	details, err := DescribeProfileModule(profile, "second")
 	var description moduleDescription
 	if err != nil || json.Unmarshal([]byte(details), &description) != nil {
@@ -389,6 +392,19 @@ func TestUINativeModuleDescriptionsSerializeZeroTaskIndex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUINativeModuleRejectsCredentialedURL(t *testing.T) {
+	source := nativeModuleTestSource(t, "cred", moduleObject{"mitm": moduleObject{"hosts": []string{"cred.test"}}})
+	source.URL = "https://user:pass@example.test/mod.bbmd"
+	if parsed := readModule(source); parsed.Error == "" {
+		t.Fatal("credentialed remote module URL was accepted")
+	}
+	task := NewUIHTTPTask()
+	defer task.Close()
+	if _, err := task.ModuleGet(source.URL, "B-box"); err == nil {
+		t.Fatal("ModuleGet accepted credentialed URL")
 	}
 }
 

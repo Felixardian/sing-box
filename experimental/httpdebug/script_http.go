@@ -43,6 +43,7 @@ type scriptEnvironment struct {
 	roots     *x509.CertPool
 	storage   *scriptStore
 	gateway   func() string
+	network   func() ScriptNetworkSnapshot
 	resources *processingResources
 }
 

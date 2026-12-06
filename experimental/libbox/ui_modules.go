@@ -256,6 +256,12 @@ func readModuleContext(ctx context.Context, source option.ModuleOptions) (result
 		result.HasScripts = false
 		return result
 	}
+	if source.URL != "" {
+		base, err := url.Parse(source.URL)
+		if err != nil || base.Hostname() == "" || (base.Scheme != "https" && base.Scheme != "http") || base.User != nil {
+			return fail(fmt.Errorf("invalid module URL"))
+		}
+	}
 	value, err := decodeModuleJSON([]byte(content))
 	if err != nil {
 		return fail(fmt.Errorf("invalid B-box module JSON: %w", err))
@@ -365,6 +371,13 @@ func readModuleContext(ctx context.Context, source option.ModuleOptions) (result
 					if err := resolveModuleScript(source, entry); err != nil {
 						return fail(fmt.Errorf("scripts.%s[%d]: %w", key, index, err))
 					}
+					namespace, err := moduleText(entry, "storage_namespace")
+					if err != nil {
+						return fail(fmt.Errorf("scripts.%s[%d]: %w", key, index, err))
+					}
+					if namespace == "" || validModuleStorageNamespace(namespace) {
+						entry["storage_namespace"] = moduleStorageNamespace(source.ID, namespace)
+					}
 				} else if section == "http_rewrite" && key == "map_local" {
 					if err := resolveModuleFile(source, entry); err != nil {
 						return fail(fmt.Errorf("http_rewrite.map_local[%d]: %w", index, err))
@@ -454,6 +467,26 @@ func readModuleContext(ctx context.Context, source option.ModuleOptions) (result
 func moduleResourceName(id, section, name string) string {
 	hash := sha256.Sum256([]byte(id))
 	return fmt.Sprintf("b-box-module:%x:%s:%s", hash, section, name)
+}
+
+func validModuleStorageNamespace(namespace string) bool {
+	for i, c := range namespace {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			i > 0 && (c == '.' || c == '_' || c == '-') {
+			continue
+		}
+		return false
+	}
+	return namespace != ""
+}
+
+func moduleStorageNamespace(id, declared string) string {
+	hash := sha256.Sum256([]byte(id))
+	prefix := fmt.Sprintf("mod_%x", hash[:8])
+	if declared == "" {
+		return prefix
+	}
+	return prefix + "." + declared
 }
 
 func moduleGroupKeys(section string) []string {
@@ -642,10 +675,12 @@ func expandModuleConfig(ctx context.Context, content string, panels *[]modulePan
 	if len(hosts) > 0 {
 		mitm := moduleChild(experimental, "mitm")
 		existing, _ := mitm["hosts"].([]any)
+		merged := make([]any, 0, len(hosts)+len(existing))
 		for _, host := range hosts {
-			existing = append(existing, host)
+			merged = append(merged, host)
 		}
-		mitm["hosts"] = existing
+		merged = append(merged, existing...)
+		mitm["hosts"] = merged
 	}
 	data, err = json.Marshal(root)
 	if err != nil {

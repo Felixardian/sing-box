@@ -27,6 +27,10 @@ func uiProfileGet(ctx context.Context, link, userAgent string) (*StringBox, erro
 }
 
 func (t *UIHTTPTask) ModuleGet(link, userAgent string) (*StringBox, error) {
+	root, err := url.Parse(link)
+	if err != nil || root == nil || root.Hostname() == "" || (root.Scheme != "http" && root.Scheme != "https") || root.User != nil {
+		return nil, fmt.Errorf("invalid module URL")
+	}
 	ctx, cancel := context.WithTimeout(t.ctx, time.Minute)
 	defer cancel()
 	return uiGetText(ctx, link, userAgent, 4<<20)

@@ -155,7 +155,7 @@ func runStreamScript(parent context.Context, script *compiledStreamScript, metad
 	}
 	cleanup := func() {}
 	defer func() { cleanup() }()
-	info := scriptRunInfo{name: script.options.Name}
+	info := scriptRunInfo{name: script.options.Name, network: environment.network}
 	if script.options.Debug {
 		info.note = streamNote(metadata, kind)
 	}
