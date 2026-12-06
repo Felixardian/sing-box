@@ -329,6 +329,10 @@ func (p *httpProgram) request(request *http.Request, id, address string, note fu
 				return nil, fmt.Errorf("invalid gRPC script result: %w", err)
 			}
 		}
+		previousHost := request.Host
+		if previousHost == "" && request.URL != nil {
+			previousHost = request.URL.Host
+		}
 		if result.headers != nil {
 			request.Header = result.headers
 			if result.host != "" {
@@ -341,7 +345,7 @@ func (p *httpProgram) request(request *http.Request, id, address string, note fu
 				return nil, err
 			}
 			request.URL = parsed
-			if result.host == "" && parsed.Host != "" {
+			if parsed.Host != "" && (result.host == "" || strings.EqualFold(result.host, previousHost)) {
 				request.Host = parsed.Host
 			}
 		}

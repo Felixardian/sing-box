@@ -341,24 +341,35 @@ func TestHTTPScriptChainingAndSurgeAPIs(t *testing.T) {
 		scripts := scriptProgram(t, string(encoded))
 		program := &httpProgram{RewriteProgram: &RewriteProgram{}, scripts: scripts}
 		req, _ := http.NewRequest("POST", "http://first.test/start", strings.NewReader("init"))
-		if local, err := program.request(req, "c1", req.URL.String(), func(string) {}); err != nil || local != nil {
+		local, err := program.request(req, "c1", req.URL.String(), func(string) {})
+		defer func() {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			if local != nil && local.Body != nil {
+				_ = local.Body.Close()
+			}
+		}()
+		if err != nil || local != nil {
 			t.Fatalf("chained request failed: %v %v", local, err)
 		}
 		if req.Host != "second.test" || req.Header.Get("X-Second") != "2" {
 			t.Fatalf("chained request state wrong: host=%q headers=%v", req.Host, req.Header)
 		}
 		reqBody, _ := io.ReadAll(req.Body)
-		req.Body.Close()
 		if string(reqBody) != "init+1+2" {
 			t.Fatalf("chained request body=%q", reqBody)
 		}
 		resp := localRewriteResponse(req, 200, make(http.Header), []byte("orig"))
+		defer func() {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}()
 		if err := program.response(req, resp, "c1", req.URL.String(), func(string) {}); err != nil {
-			resp.Body.Close()
 			t.Fatalf("chained response failed: %v", err)
 		}
 		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
 		if resp.StatusCode != 201 || resp.Header.Get("X-R2") != "b" || string(respBody) != "orig-a-b" {
 			t.Fatalf("chained response wrong: %d %v %q", resp.StatusCode, resp.Header, respBody)
 		}
