@@ -1,15 +1,7 @@
 diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_android.go
 --- a/redirect_ingress_discard_android.go
 +++ b/redirect_ingress_discard_android.go
-@@ -1,7 +1,6 @@
- package tun
- 
- import (
--	"encoding/binary"
- 	"net/netip"
- 	"os"
- 	"runtime"
-@@ -14,7 +13,7 @@
+@@ -17,7 +17,7 @@ import (
  )
  
  // ConnectivityService.updateIngressToVpnAddressFiltering keys this map by the
@@ -18,12 +10,20 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  // cgroup skb ingress program in netd.c drops packets for app uids to that
  // address from any other interface, which includes the de-NATed replies of
  // bypassed flows. ConnectivityService updates entries from LinkProperties diffs.
-@@ -40,10 +39,10 @@
- 	info           uint64
+@@ -83,9 +83,19 @@ type bpfObjectInfoAttribute struct {
  }
  
--func bpfObjectGet(path string) (int, error) {
-+func bpfObjectGet(path string) (int, int, error) {
+ func bpfObjectGet(path string, keySize uint32, valueSize uint32) (int, error) {
++	descriptor, _, err := bpfObjectGetWithLayout(path, func(mapType uint32, actualKeySize uint32, actualValueSize uint32) error {
++		if mapType != unix.BPF_MAP_TYPE_HASH || actualKeySize != keySize || actualValueSize != valueSize {
++			return E.New("unexpected map layout of ", path, ": type ", mapType, ", key ", actualKeySize, ", value ", actualValueSize)
++		}
++		return nil
++	})
++	return descriptor, err
++}
++
++func bpfObjectGetWithLayout(path string, validate func(mapType uint32, keySize uint32, valueSize uint32) error) (int, int, error) {
  	pathBytes, err := unix.BytePtrFromString(path)
  	if err != nil {
 -		return 0, err
@@ -31,7 +31,7 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  	}
  	var pinner runtime.Pinner
  	pinner.Pin(pathBytes)
-@@ -51,7 +50,7 @@
+@@ -93,7 +103,7 @@ func bpfObjectGet(path string, keySize uint32, valueSize uint32) (int, error) {
  	attribute := bpfObjectAttribute{pathname: uint64(uintptr(unsafe.Pointer(pathBytes)))}
  	descriptor, _, errno := unix.Syscall(unix.SYS_BPF, unix.BPF_OBJ_GET, uintptr(unsafe.Pointer(&attribute)), unsafe.Sizeof(attribute))
  	if errno != 0 {
@@ -40,17 +40,17 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  	}
  	var info struct {
  		mapType   uint32
-@@ -68,13 +67,13 @@
+@@ -110,13 +120,13 @@ func bpfObjectGet(path string, keySize uint32, valueSize uint32) (int, error) {
  	_, _, errno = unix.Syscall(unix.SYS_BPF, unix.BPF_OBJ_GET_INFO_BY_FD, uintptr(unsafe.Pointer(&infoAttribute)), unsafe.Sizeof(infoAttribute))
  	if errno != 0 {
  		unix.Close(int(descriptor))
 -		return 0, errno
 +		return 0, 0, errno
  	}
--	if info.mapType != unix.BPF_MAP_TYPE_HASH || info.keySize != 16 || info.valueSize != 8 {
-+	if err := validateAndroidIngressDiscardMapLayout(info.mapType, info.keySize, info.valueSize); err != nil {
+-	if info.mapType != unix.BPF_MAP_TYPE_HASH || info.keySize != keySize || info.valueSize != valueSize {
++	if err := validate(info.mapType, info.keySize, info.valueSize); err != nil {
  		unix.Close(int(descriptor))
--		return 0, E.New("unexpected ingress discard map layout: type ", info.mapType, ", key ", info.keySize, ", value ", info.valueSize)
+-		return 0, E.New("unexpected map layout of ", path, ": type ", info.mapType, ", key ", info.keySize, ", value ", info.valueSize)
 +		return 0, 0, err
  	}
 -	return int(descriptor), nil
@@ -58,16 +58,16 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  }
  
  func bpfMapCall(command uintptr, mapDescriptor int, key []byte, value []byte, flags uint64) error {
-@@ -108,7 +107,7 @@
+@@ -152,7 +162,7 @@ func (r *autoRedirect) removeAndroidIngressDiscardRulesLocked() error {
  	if err != nil {
  		return E.Cause(err, "stat ingress discard map")
  	}
--	mapDescriptor, err := bpfObjectGet(androidIngressDiscardMapPath)
-+	mapDescriptor, valueSize, err := bpfObjectGet(androidIngressDiscardMapPath)
+-	mapDescriptor, err := bpfObjectGet(androidIngressDiscardMapPath, 16, 8)
++	mapDescriptor, valueSize, err := bpfObjectGetWithLayout(androidIngressDiscardMapPath, validateAndroidIngressDiscardMapLayout)
  	if err != nil {
  		if err == unix.ENOENT {
  			return nil
-@@ -123,16 +122,15 @@
+@@ -167,16 +177,15 @@ func (r *autoRedirect) removeAndroidIngressDiscardRulesLocked() error {
  	for _, prefix := range r.tunOptions.Inet4Address {
  		address := prefix.Addr()
  		key := address.As16()
@@ -87,7 +87,7 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  			continue
  		}
  		err = bpfMapCall(unix.BPF_MAP_DELETE_ELEM, mapDescriptor, key[:], nil, 0)
-@@ -140,7 +138,7 @@
+@@ -184,7 +193,7 @@ func (r *autoRedirect) removeAndroidIngressDiscardRulesLocked() error {
  			return E.Cause(err, "remove ingress discard rule for ", address)
  		}
  		if r.androidIngressDiscardValues == nil {
@@ -96,12 +96,12 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  		}
  		r.androidIngressDiscardValues[address] = value
  		r.logger.Debug("removed ingress discard rule for ", address)
-@@ -158,18 +156,18 @@
+@@ -202,18 +211,18 @@ func (r *autoRedirect) restoreAndroidIngressDiscardRulesLocked() {
  	if err != nil {
  		return
  	}
--	mapDescriptor, err := bpfObjectGet(androidIngressDiscardMapPath)
-+	mapDescriptor, valueSize, err := bpfObjectGet(androidIngressDiscardMapPath)
+-	mapDescriptor, err := bpfObjectGet(androidIngressDiscardMapPath, 16, 8)
++	mapDescriptor, valueSize, err := bpfObjectGetWithLayout(androidIngressDiscardMapPath, validateAndroidIngressDiscardMapLayout)
  	if err != nil {
  		r.logger.Error("restore ingress discard rules: open map: ", err)
  		return
@@ -118,17 +118,6 @@ diff --git a/redirect_ingress_discard_android.go b/redirect_ingress_discard_andr
  		if err != nil && err != unix.EEXIST {
  			r.logger.Error("restore ingress discard rule for ", address, ": ", err)
  		}
-diff --git a/redirect_linux.go b/redirect_linux.go
---- a/redirect_linux.go
-+++ b/redirect_linux.go
-@@ -69,6 +69,6 @@
- 	androidVPNServiceRuleAccess  sync.Mutex
- 	androidVPNServiceRules       []*netlink.Rule
- 	androidVPNServiceRulesActive bool
--	androidIngressDiscardValues  map[netip.Addr][8]byte
-+	androidIngressDiscardValues  map[netip.Addr][]byte
- 	dockerFirewallMonitor        *nftables.Monitor
- 	dockerFirewallDone           chan struct{}
 diff --git a/redirect_ingress_discard_value_linux.go b/redirect_ingress_discard_value_linux.go
 new file mode 100644
 --- /dev/null
@@ -167,3 +156,15 @@ new file mode 100644
 +	// Never pass a saved short buffer to a map that now has a larger value.
 +	return len(value) == valueSize && androidIngressDiscardValueMatchesInterface(value, ifIndex)
 +}
+diff --git a/redirect_linux.go b/redirect_linux.go
+--- a/redirect_linux.go
++++ b/redirect_linux.go
+@@ -70,7 +70,7 @@ type autoRedirect struct {
+ 	androidVPNServiceRuleAccess  sync.Mutex
+ 	androidVPNServiceRules       []*netlink.Rule
+ 	androidVPNServiceRulesActive bool
+-	androidIngressDiscardValues  map[netip.Addr][8]byte
++	androidIngressDiscardValues  map[netip.Addr][]byte
+ 	androidUIDOwnerInterfaces    map[uint32]uint32
+ 	dockerFirewallMonitor        *nftables.Monitor
+ 	dockerFirewallDone           chan struct{}

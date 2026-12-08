@@ -1,10 +1,10 @@
 # B-box core
 
-This branch is the [B-box](https://github.com/giturass/B-box) core: SagerNet/sing-box `v1.15.0-alpha.16` (`21ce047e1941eddc15f3bb99e77f99f3163a1f05`) with B-box's patches and libbox bindings committed in place. B-box consumes it as the `core` git submodule; [libbox.md](https://github.com/giturass/B-box/blob/newui/libbox.md) documents every difference and its tests.
+This branch is the [B-box](https://github.com/giturass/B-box) core: SagerNet/sing-box `v1.15.0-alpha.17` (`fcb5e9cd7eff1c0db45843c2e446783df2f7683e`) with B-box's patches and libbox bindings committed in place. B-box consumes it as the `core` git submodule; [libbox.md](https://github.com/giturass/B-box/blob/newui/libbox.md) documents every difference and its tests.
 
 | Path | Content |
 | --- | --- |
-| `sing-tun/` | `github.com/sagernet/sing-tun` `v0.9.7-0.20261130054406-f1dd9d4d8bb9` with `patches/sing-tun-android-ingress.patch` and its regression test |
+| `sing-tun/` | `github.com/sagernet/sing-tun` `v0.9.7-0.20261206005929-95b95fdbf4fc` with `patches/sing-tun-android-ingress.patch` and its regression test |
 | `sing-vmess/` | `github.com/sagernet/sing-vmess` `v0.2.9-0.20261130040717-f97239c0f17e` with `patches/sing-vmess-vision-pointer.patch` and its regression tests |
 | `regexp2/` | `github.com/dlclark/regexp2/v2` `v2.11.0` with `patches/regexp2-cancel.patch` and `bbox_context.go` |
 | `goja/` | `github.com/dop251/goja` `v0.0.0-20261102223426-a177d211bf60` with `patches/goja-regexp-cancel.patch` and `bbox_regexp_interrupt.go` |
