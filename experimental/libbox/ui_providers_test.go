@@ -14,13 +14,13 @@ type uiProviderStub struct {
 	updatedAt time.Time
 }
 
-func (s *uiProviderStub) Type() string              { return "remote" }
-func (s *uiProviderStub) Tag() string               { return "airport" }
+func (s *uiProviderStub) Type() string { return "remote" }
+func (s *uiProviderStub) Tag() string  { return "airport" }
 func (s *uiProviderStub) Outbounds() []adapter.Outbound {
 	return []adapter.Outbound{nil, nil}
 }
 func (s *uiProviderStub) Outbound(tag string) (adapter.Outbound, bool) { return nil, false }
-func (s *uiProviderStub) UpdatedAt() time.Time                          { return s.updatedAt }
+func (s *uiProviderStub) UpdatedAt() time.Time                         { return s.updatedAt }
 func (s *uiProviderStub) HealthCheck(ctx context.Context) (map[string]uint16, error) {
 	return nil, nil
 }
@@ -28,7 +28,7 @@ func (s *uiProviderStub) RegisterCallback(adapter.ProviderUpdateCallback) *list.
 	return nil
 }
 func (s *uiProviderStub) UnregisterCallback(*list.Element[adapter.ProviderUpdateCallback]) {}
-func (s *uiProviderStub) Update() error                                                   { return nil }
+func (s *uiProviderStub) Update() error                                                    { return nil }
 func (s *uiProviderStub) SubscriptionInfo() adapter.SubscriptionInfo {
 	return adapter.SubscriptionInfo{Upload: 1, Download: 2, Total: 3, Expire: 4}
 }
@@ -106,6 +106,25 @@ func TestApplyUIProviderSubscription(t *testing.T) {
 	if !containsAll(listed, `"groups":[]`) {
 		t.Fatalf("unexpected listing after uncheck: %s", listed)
 	}
+	// Clearing managed optional fields removes them; unmanaged fields stay.
+	withOptions := `{"type":"remote","tag":"airport","url":"https://example.com/sub","path":"cache.db","include":"HK","health_check":{"enabled":true}}`
+	content, err = ApplyUIProviderSubscription(content, withOptions, `[]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsAll(content, `"include"`, `"health_check"`, `"path"`) {
+		t.Fatalf("options not applied: %s", content)
+	}
+	content, err = ApplyUIProviderSubscription(content, uiProviderTestEntry, `[]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(content, `"include"`) {
+		t.Fatalf("cleared include survived edit: %s", content)
+	}
+	if !containsAll(content, `"path"`) {
+		t.Fatalf("unmanaged path dropped: %s", content)
+	}
 	// Removing the subscription drops the entry.
 	content, err = RemoveUIProviderSubscription(content, "airport")
 	if err != nil {
@@ -119,7 +138,6 @@ func TestApplyUIProviderSubscription(t *testing.T) {
 		t.Fatalf("unexpected listing after remove: %s", listed)
 	}
 }
-
 
 func containsAll(content string, parts ...string) bool {
 	for _, part := range parts {

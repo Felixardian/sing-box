@@ -8,16 +8,16 @@ import (
 )
 
 type uiProviderInfo struct {
-	Tag         string `json:"tag"`
-	Type        string `json:"type"`
-	NodeCount   int    `json:"nodeCount"`
-	UpdatedAt   int64  `json:"updatedAt"`
-	CanUpdate   bool   `json:"canUpdate"`
-	Upload      int64  `json:"upload,omitempty"`
-	Download    int64  `json:"download,omitempty"`
-	Total       int64  `json:"total,omitempty"`
-	Expire      int64  `json:"expire,omitempty"`
-	HasSubInfo  bool   `json:"hasSubscriptionInfo,omitempty"`
+	Tag        string `json:"tag"`
+	Type       string `json:"type"`
+	NodeCount  int    `json:"nodeCount"`
+	UpdatedAt  int64  `json:"updatedAt"`
+	CanUpdate  bool   `json:"canUpdate"`
+	Upload     int64  `json:"upload,omitempty"`
+	Download   int64  `json:"download,omitempty"`
+	Total      int64  `json:"total,omitempty"`
+	Expire     int64  `json:"expire,omitempty"`
+	HasSubInfo bool   `json:"hasSubscriptionInfo,omitempty"`
 }
 
 type uiProvidersResult struct {
@@ -130,6 +130,16 @@ func uiProviderAnyList(values []string) []any {
 	return result
 }
 
+// Optional provider fields owned by the subscription form. Clearing one in
+// the form removes it from the entry instead of keeping the previous value.
+var uiProviderManagedKeys = map[string]bool{
+	"url": true, "update_interval": true, "health_check": true,
+	"include": true, "exclude": true, "user_agent": true,
+	"http_client": true, "download_detour": true,
+	"override_dialer": true, "override_tls": true,
+	"override_anytls": true, "override_endpoint": true,
+}
+
 // ApplyUIProviderSubscription upserts one provider entry and rewrites group
 // references: groups named in groupsJSON reference the provider, every other
 // group stops referencing it. use_all_providers is left untouched.
@@ -162,9 +172,11 @@ func ApplyUIProviderSubscription(config string, providerJSON string, groupsJSON 
 	for index, item := range providers {
 		entry, isObject := item.(*uiNodeObject)
 		if isObject && entry.text("tag") == tag {
-			// Keep fields the app does not manage (override_*, include, ...).
+			// Keep fields the app does not manage (path, initial_path, ...).
+			// Managed optional fields absent from the new entry were cleared
+			// in the subscription form, so they must not survive the edit.
 			for _, key := range entry.keys {
-				if provider.get(key) == nil {
+				if provider.get(key) == nil && !uiProviderManagedKeys[key] {
 					provider.set(key, entry.get(key))
 				}
 			}
