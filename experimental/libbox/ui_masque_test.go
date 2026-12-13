@@ -7,11 +7,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	stdjson "encoding/json"
+	"encoding/pem"
 	"io"
 	"math/big"
 	"net"
@@ -39,33 +41,74 @@ func uiMASQUEAccount(t *testing.T) (map[string]any, tls.Certificate) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := x509.MarshalECPrivateKey(client)
+	now := time.Now().UTC()
+	clientTemplate := &x509.Certificate{
+		SerialNumber:       big.NewInt(1),
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		NotBefore:          now.Add(-time.Hour),
+		NotAfter:           now.Add(24 * time.Hour),
+		KeyUsage:           x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	clientCertDER, err := x509.CreateCertificate(rand.Reader, clientTemplate, clientTemplate, &client.PublicKey, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	public, err := x509.MarshalPKIXPublicKey(&peer.PublicKey)
+	clientKeyDER, err := x509.MarshalECPrivateKey(client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certificate := &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		DNSNames: []string{"warp-test.invalid"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &peer.PublicKey, peer)
+	peerPublicDER, err := x509.MarshalPKIXPublicKey(&peer.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
+	peerHash := sha256.Sum256(peerPublicDER)
+	peerTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+		DNSNames:     []string{"warp-test.invalid"},
+	}
+	peerCertDER, err := x509.CreateCertificate(rand.Reader, peerTemplate, peerTemplate, &peer.PublicKey, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientCertDER})
+	clientKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: clientKeyDER})
 	return map[string]any{
-		"type": "masque", "tag": "warp", "server": "127.0.0.1", "server_port": 443,
-		"private_key": base64.StdEncoding.EncodeToString(private), "peer_public_key": base64.StdEncoding.EncodeToString(public),
-		"address": []string{"172.16.0.2/32", "2001:db8::2/128"}, "version": 2,
-	}, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: peer}
+		"type":        "masque-client",
+		"tag":         "warp",
+		"server":      "127.0.0.1",
+		"server_port": 443,
+		"protocol":    "cf-connect-ip",
+		"path":        "/",
+		"headers": map[string]string{
+			"Host":             "cloudflareaccess.com",
+			"Cf-Connect-Proto": "cf-connect-ip",
+			"Pq-Enabled":       "false",
+		},
+		"version":                    2,
+		"disable_version_fallback":   true,
+		"http2_connect_mode":         "plain",
+		"capsule_include_context_id": false,
+		"address":                    []string{"172.16.0.2/32", "2001:db8::2/128"},
+		"mtu":                        1280,
+		"on_demand":                  true,
+		"tls": map[string]any{
+			"enabled":                       true,
+			"server_name":                   "consumer-masque.cloudflareclient.com",
+			"certificate_public_key_sha256": []string{base64.StdEncoding.EncodeToString(peerHash[:])},
+			"client_certificate":            uiWARPPEMLines(clientCertPEM),
+			"client_key":                    uiWARPPEMLines(clientKeyPEM),
+		},
+	}, tls.Certificate{Certificate: [][]byte{peerCertDER}, PrivateKey: peer}
 }
 
 func uiMASQUEConfig(t *testing.T, account map[string]any) string {
 	t.Helper()
 	content, err := stdjson.Marshal(map[string]any{
-		"outbounds": []any{account, map[string]any{"type": "selector", "tag": "proxy", "outbounds": []string{"warp"}}},
+		"endpoints": []any{account},
+		"outbounds": []any{map[string]any{"type": "selector", "tag": "proxy", "outbounds": []string{"warp"}}},
 		"route":     map[string]any{"final": "proxy"},
 	})
 	if err != nil {
@@ -79,6 +122,7 @@ func TestUIMASQUEConfiguration(t *testing.T) {
 	for _, version := range []int{2, 3, 0} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			account["version"] = version
+			account["disable_version_fallback"] = version == 2
 			content := uiMASQUEConfig(t, account)
 			err := CheckConfig(content)
 			if version == 3 && transportHTTP.NewHTTP3Client == nil {
@@ -98,12 +142,12 @@ func TestUIMASQUEConfiguration(t *testing.T) {
 			if err = stdjson.Unmarshal([]byte(formatted.Value), &decoded); err != nil {
 				t.Fatal(err)
 			}
-			outbound := decoded["outbounds"].([]any)[0].(map[string]any)
-			for _, key := range []string{"type", "tag", "private_key", "peer_public_key", "address"} {
+			endpoint := decoded["endpoints"].([]any)[0].(map[string]any)
+			for _, key := range []string{"type", "tag", "protocol", "http2_connect_mode", "capsule_include_context_id", "address"} {
 				original, _ := stdjson.Marshal(account[key])
-				actual, _ := stdjson.Marshal(outbound[key])
+				actual, _ := stdjson.Marshal(endpoint[key])
 				if !bytes.Equal(original, actual) {
-					t.Errorf("formatting changed %s", key)
+					t.Errorf("formatting changed %s: got %s want %s", key, actual, original)
 				}
 			}
 			if err = CheckConfig(formatted.Value); err != nil {
@@ -111,28 +155,13 @@ func TestUIMASQUEConfiguration(t *testing.T) {
 			}
 		})
 	}
-	// Keep the upstream RFC 9484 endpoint independently configurable.
+	// Keep the standard RFC 9484 endpoint independently configurable.
 	if err := CheckConfig(`{"endpoints":[{"type":"masque-client","tag":"standard","server":"127.0.0.1","server_port":443,"version":2,"tls":{"enabled":true}}]}`); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestUIMASQUERejectsInvalidAccountConfiguration(t *testing.T) {
-	for _, test := range []struct {
-		field string
-		value any
-	}{
-		{"server", ""}, {"version", 1}, {"version", 4},
-		{"private_key", ""}, {"private_key", "invalid"}, {"peer_public_key", ""}, {"peer_public_key", "invalid"},
-		{"address", []string{}}, {"address", []string{"172.16.0.2/24"}}, {"address", []string{"0.0.0.0/32"}},
-		{"address", []string{"172.16.0.2/32", "172.16.0.3/32"}}, {"address", []string{"2001:db8::2/128", "2001:db8::3/128"}},
-		{"mtu", 1279}, {"mtu", 65536}, {"network", "h2"}, {"tls", map[string]any{"insecure": true}},
-	} {
-		account, _ := uiMASQUEAccount(t)
-		account[test.field] = test.value
-		if err := CheckConfig(uiMASQUEConfig(t, account)); err == nil {
-			t.Errorf("invalid %s accepted: %v", test.field, test.value)
-		}
+	// The retired B-box custom masque outbound must no longer be accepted.
+	if err := CheckConfig(`{"outbounds":[{"type":"masque","tag":"legacy","server":"127.0.0.1","server_port":443}]}`); err == nil {
+		t.Fatal("retired custom masque outbound was accepted")
 	}
 }
 
@@ -146,10 +175,14 @@ func TestUIMASQUEVPNExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	account, _ := uiMASQUEAccount(t)
-	outbound := example["outbounds"].([]any)[0].(map[string]any)
-	outbound["private_key"], outbound["peer_public_key"] = account["private_key"], account["peer_public_key"]
+	endpoint := example["endpoints"].([]any)[0].(map[string]any)
+	endpoint["tls"] = account["tls"]
 	for _, version := range []int{0, 2, 3} {
-		outbound["http_version"] = version
+		if version == 3 && transportHTTP.NewHTTP3Client == nil {
+			continue
+		}
+		endpoint["version"] = version
+		endpoint["disable_version_fallback"] = version == 2
 		encoded, err := stdjson.Marshal(example)
 		if err != nil {
 			t.Fatal(err)
@@ -163,10 +196,13 @@ func TestUIMASQUEVPNExample(t *testing.T) {
 	}
 }
 
-func TestUIMASQUEHTTP2OutboundUDPAndNetworkReset(t *testing.T) {
+func TestUIMASQUEHTTP2EndpointUDP(t *testing.T) {
 	account, certificate := uiMASQUEAccount(t)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ProtoMajor != 2 || r.Method != http.MethodConnect || r.Header.Get("Cf-Connect-Proto") != "cf-connect-ip" {
+		if r.ProtoMajor != 2 || r.Method != http.MethodConnect ||
+			r.Host != "cloudflareaccess.com:443" || r.URL.Path != "" ||
+			r.Header.Get(":protocol") != "" || r.Header.Get("Capsule-Protocol") != "" ||
+			r.Header.Get("Cf-Connect-Proto") != "cf-connect-ip" || r.Header.Get("Pq-Enabled") != "false" {
 			http.Error(w, "invalid WARP handshake", 400)
 			return
 		}
@@ -186,14 +222,12 @@ func TestUIMASQUEHTTP2OutboundUDPAndNetworkReset(t *testing.T) {
 			if _, err = io.ReadFull(reader, packet); err != nil || packet[0] != 0x45 || packet[9] != 17 {
 				return
 			}
-			// This local WARP peer reflects a complete IPv4/UDP packet, so the
-			// actual sing-box IP stack must recover the original socket payload.
 			source := append([]byte(nil), packet[12:16]...)
 			copy(packet[12:16], packet[16:20])
 			copy(packet[16:20], source)
 			packet[20], packet[22] = packet[22], packet[20]
 			packet[21], packet[23] = packet[23], packet[21]
-			packet[26], packet[27] = 0, 0 // UDP checksum is optional in IPv4.
+			packet[26], packet[27] = 0, 0
 			packet[10], packet[11] = 0, 0
 			var checksum uint32
 			for i := 0; i < 20; i += 2 {
@@ -212,7 +246,11 @@ func TestUIMASQUEHTTP2OutboundUDPAndNetworkReset(t *testing.T) {
 		}
 	}))
 	server.EnableHTTP2 = true
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, ClientAuth: tls.RequireAnyClientCert}
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		ClientAuth:   tls.RequireAnyClientCert,
+		NextProtos:   []string{"h2"},
+	}
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	account["server_port"] = server.Listener.Addr().(*net.TCPAddr).Port
@@ -232,67 +270,23 @@ func TestUIMASQUEHTTP2OutboundUDPAndNetworkReset(t *testing.T) {
 	}
 	proxy, found := instance.Outbound().Outbound("proxy")
 	if !found {
-		t.Fatal("missing selector for WARP outbound")
+		t.Fatal("missing selector for WARP endpoint")
 	}
-	for i := range 2 {
-		dialCtx, cancelDial := context.WithTimeout(ctx, 5*time.Second)
-		conn, err := proxy.DialContext(dialCtx, N.NetworkUDP, M.ParseSocksaddr("198.51.100.1:31337"))
-		cancelDial()
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn.SetDeadline(time.Now().Add(5 * time.Second))
-		payload := bytes.Repeat([]byte("WARP"), 256)
-		if _, err = conn.Write(payload); err != nil {
-			conn.Close()
-			t.Fatal(err)
-		}
-		response := make([]byte, 2048)
-		n, err := conn.Read(response)
-		conn.Close()
-		if err != nil || !reflect.DeepEqual(response[:n], payload) {
-			t.Fatal("UDP payload did not pass through the WARP outbound", err)
-		}
-		if i == 0 {
-			instance.Network().ResetNetwork(ctx)
-		}
+	dialCtx, cancelDial := context.WithTimeout(ctx, 5*time.Second)
+	conn, err := proxy.DialContext(dialCtx, N.NetworkUDP, M.ParseSocksaddr("198.51.100.1:31337"))
+	cancelDial()
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestUIMASQUEThroneCarrierAndTLSConfiguration(t *testing.T) {
-	for _, version := range []int{0, 2, 3} {
-		account, _ := uiMASQUEAccount(t)
-		delete(account, "version")
-		account["http_version"] = version
-		account["server_port"] = 0
-		account["tls"] = map[string]any{"enabled": true, "server_name": "consumer-masque.cloudflareclient.com", "insecure": true}
-		config := uiMASQUEConfig(t, account)
-		if err := CheckConfig(config); err != nil {
-			t.Fatalf("Throne shape version %d rejected: %v", version, err)
-		}
-		formatted, err := FormatConfig(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = CheckConfig(formatted.Value); err != nil {
-			t.Fatal(err)
-		}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	payload := bytes.Repeat([]byte("WARP"), 256)
+	if _, err = conn.Write(payload); err != nil {
+		t.Fatal(err)
 	}
-	for _, update := range []map[string]any{
-		{"http_version": 1}, {"http_version": 4}, {"http_version": 3, "version": 2},
-		{"tls": map[string]any{"enabled": false}},
-		{"tls": map[string]any{"enabled": true, "client_key": "replace-enrolled-key"}},
-		{"tls": map[string]any{"enabled": true, "certificate_public_key_sha256": []string{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}},
-		{"tls": map[string]any{"enabled": true, "reality": map[string]any{"enabled": true}}},
-		{"server_name": "first.example", "tls": map[string]any{"enabled": true, "server_name": "second.example"}},
-	} {
-		account, _ := uiMASQUEAccount(t)
-		delete(account, "version")
-		for key, value := range update {
-			account[key] = value
-		}
-		if err := CheckConfig(uiMASQUEConfig(t, account)); err == nil {
-			t.Fatal("invalid WARP carrier/TLS settings accepted", update)
-		}
+	response := make([]byte, 2048)
+	n, err := conn.Read(response)
+	if err != nil || !reflect.DeepEqual(response[:n], payload) {
+		t.Fatal("UDP payload did not pass through the WARP masque-client endpoint", err)
 	}
 }

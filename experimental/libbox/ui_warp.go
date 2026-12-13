@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
@@ -166,6 +168,19 @@ func uiWARPRegister(ctx context.Context, probe *UIEgressProbe, api, name string,
 	if err != nil {
 		return "", fmt.Errorf("WARP: could not encode MASQUE key")
 	}
+	now := time.Now().UTC()
+	certTemplate := &x509.Certificate{
+		SerialNumber:       big.NewInt(1),
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		NotBefore:          now.Add(-24 * time.Hour),
+		NotAfter:           now.AddDate(20, 0, 0),
+		KeyUsage:           x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	if err != nil {
+		return "", fmt.Errorf("WARP: could not encode MASQUE certificate")
+	}
 	enrolled, err := uiWARPCall(ctx, probe, api+"/reg/"+registered.ID, http.MethodPatch, registered.Token,
 		map[string]string{"key": base64.StdEncoding.EncodeToString(publicDER), "key_type": "secp256r1", "tunnel_type": "masque"}, "enroll MASQUE key")
 	if err != nil {
@@ -178,20 +193,47 @@ func uiWARPRegister(ctx context.Context, probe *UIEgressProbe, api, name string,
 	if len(enrolled.Config.Peers) == 0 {
 		return "", fmt.Errorf("WARP enrollment response: missing peer public key")
 	}
-	peer, err := uiWARPPeerKey(enrolled.Config.Peers[0].PublicKey)
+	peerHash, err := uiWARPPeerKeyHash(enrolled.Config.Peers[0].PublicKey)
 	if err != nil {
 		return "", err
 	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privateDER})
 	// A complete valid enrollment response owns a real registered key. Return
 	// it even if cancellation wins immediately afterward, so Android can retain
 	// the pending node while independently refusing a cancelled config commit.
-	node := map[string]any{
-		"type": "masque", "tag": name, "server": "162.159.198.2", "server_port": 443,
-		"private_key": base64.StdEncoding.EncodeToString(privateDER), "peer_public_key": peer, "address": addresses,
-		"http_version": httpVersion, "mtu": 1280,
-		"tls": map[string]any{"enabled": true, "server_name": "consumer-masque.cloudflareclient.com"},
-	}
 	// .1 returned by the API is a CDN edge on TCP; .2 supports both carriers.
+	node := map[string]any{
+		"type":        "masque-client",
+		"tag":         name,
+		"server":      "162.159.198.2",
+		"server_port": 443,
+		"protocol":    "cf-connect-ip",
+		"path":        "/",
+		"headers": map[string]string{
+			"Host":             "cloudflareaccess.com",
+			"Cf-Connect-Proto": "cf-connect-ip",
+			"Pq-Enabled":       "false",
+		},
+		"http2_connect_mode":         "plain",
+		"capsule_include_context_id": false,
+		"address":                    addresses,
+		"mtu":                        1280,
+		"on_demand":                  true,
+		"tls": map[string]any{
+			"enabled":                       true,
+			"server_name":                   "consumer-masque.cloudflareclient.com",
+			"certificate_public_key_sha256": []string{peerHash},
+			"client_certificate":            uiWARPPEMLines(certPEM),
+			"client_key":                    uiWARPPEMLines(keyPEM),
+		},
+	}
+	if httpVersion != 0 {
+		node["version"] = httpVersion
+	}
+	if httpVersion == 2 {
+		node["disable_version_fallback"] = true
+	}
 	content, err := json.Marshal(node)
 	if err != nil {
 		return "", fmt.Errorf("WARP: could not serialize node")
@@ -374,7 +416,11 @@ func uiWARPAddresses(device *uiWARPDevice) ([]string, error) {
 	}
 	return addresses, nil
 }
-func uiWARPPeerKey(text string) (string, error) {
+func uiWARPPEMLines(data []byte) []string {
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func uiWARPPeerKeyHash(text string) (string, error) {
 	var der []byte
 	if block, rest := pem.Decode([]byte(text)); block != nil {
 		if strings.TrimSpace(string(rest)) != "" || block.Type != "PUBLIC KEY" {
@@ -400,5 +446,6 @@ func uiWARPPeerKey(text string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("WARP enrollment response: invalid peer public key")
 	}
-	return base64.StdEncoding.EncodeToString(der), nil
+	sum := sha256.Sum256(der)
+	return base64.StdEncoding.EncodeToString(sum[:]), nil
 }

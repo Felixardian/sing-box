@@ -6,6 +6,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -19,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	transportHTTP "github.com/sagernet/sing-box/transport/http"
 )
 
 func uiWARPTestPeer(t *testing.T) (string, string) {
@@ -292,39 +296,101 @@ func TestUIWARPTwoPhaseRegistrationAndConfigMerge(t *testing.T) {
 	if err = json.Unmarshal([]byte(result), &node); err != nil {
 		t.Fatal(err)
 	}
-	if node["server"] != "162.159.198.2" || node["server_port"] != float64(443) || node["http_version"] != float64(3) ||
-		node["peer_public_key"] != peerDER || node["tls"].(map[string]any)["server_name"] != "consumer-masque.cloudflareclient.com" {
-		t.Fatal("incorrect MASQUE node metadata")
+	peerDERBytes, err := base64.StdEncoding.DecodeString(peerDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerHashSum := sha256.Sum256(peerDERBytes)
+	peerHash := base64.StdEncoding.EncodeToString(peerHashSum[:])
+	tlsMap, _ := node["tls"].(map[string]any)
+	headers, _ := node["headers"].(map[string]any)
+	if node["type"] != "masque-client" || node["server"] != "162.159.198.2" || node["server_port"] != float64(443) ||
+		node["version"] != float64(3) || node["protocol"] != "cf-connect-ip" || node["path"] != "/" ||
+		node["http2_connect_mode"] != "plain" || node["capsule_include_context_id"] != false ||
+		node["mtu"] != float64(1280) || node["on_demand"] != true ||
+		headers["Host"] != "cloudflareaccess.com" || headers["Cf-Connect-Proto"] != "cf-connect-ip" || headers["Pq-Enabled"] != "false" ||
+		tlsMap["enabled"] != true || tlsMap["server_name"] != "consumer-masque.cloudflareclient.com" ||
+		!reflect.DeepEqual(tlsMap["certificate_public_key_sha256"], []any{peerHash}) {
+		t.Fatal("incorrect MASQUE endpoint metadata")
 	}
 	if !reflect.DeepEqual(node["address"], []any{"172.16.0.2/32", "2001:db8::2/128"}) {
 		t.Fatal("API addresses were not saved as host prefixes")
 	}
-	privateDER, err := base64.StdEncoding.DecodeString(node["private_key"].(string))
-	if err != nil {
-		t.Fatal(err)
+	joinLines := func(value any) string {
+		items, _ := value.([]any)
+		lines := make([]string, len(items))
+		for i, item := range items {
+			lines[i], _ = item.(string)
+		}
+		return strings.Join(lines, "\n")
 	}
-	private, err := x509.ParseECPrivateKey(privateDER)
-	if err != nil || !private.PublicKey.Equal(<-enrolledKeys) {
+	certPEM := joinLines(tlsMap["client_certificate"])
+	keyPEM := joinLines(tlsMap["client_key"])
+	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal("saved MASQUE client certificate/key pair is invalid", err)
+	}
+	private, ok := pair.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || !private.PublicKey.Equal(<-enrolledKeys) {
 		t.Fatal("saved private key does not match the enrolled key")
 	}
-	current := `{"dns":{"servers":[{"type":"local","tag":"local"}]},"route":{"final":"proxy"},"outbounds":[{"type":"direct","tag":"direct"},{"type":"selector","tag":"proxy","outbounds":["direct"]}]}`
-	update, err := AddUIConfigNodes(current, "["+result+"]", false)
-	if err != nil {
-		t.Fatal(err)
+	if _, err = parseConfig(baseContext(nil), `{"endpoints":[`+result+`]}`); err != nil {
+		t.Fatal("generated MASQUE endpoint does not match current core schema", err)
 	}
-	if update.Added != 1 || update.Skipped != 0 {
-		t.Fatal("registered node was not appended")
+	if transportHTTP.NewHTTP3Client != nil {
+		current := `{"dns":{"servers":[{"type":"local","tag":"local"}]},"route":{"final":"proxy"},"outbounds":[{"type":"direct","tag":"direct"},{"type":"selector","tag":"proxy","outbounds":["direct"]}]}`
+		update, err := AddUIConfigNodes(current, "["+result+"]", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if update.Added != 1 || update.Skipped != 0 {
+			t.Fatal("registered node was not appended")
+		}
+		if err = CheckConfig(update.Config); err != nil {
+			t.Fatal("registered node failed full config validation", err)
+		}
+		root, err := uiNodeDecodeObject(update.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uiNodeTestTags(root.list("endpoints")) != "WARP" || uiNodeTestMembers(root, "proxy") != "direct,WARP" {
+			t.Fatal("registered MASQUE endpoint was not stored in endpoints or added to selector")
+		}
+		if root.object("route").text("final") != "proxy" || root.object("dns").list("servers")[0].(*uiNodeObject).text("tag") != "local" {
+			t.Fatal("registration replaced the selected config's routing or DNS")
+		}
 	}
-	if err = CheckConfig(update.Config); err != nil {
-		t.Fatal("registered node failed full config validation", err)
-	}
-	root, err := uiNodeDecodeObject(update.Config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if root.object("route").text("final") != "proxy" || root.object("dns").list("servers")[0].(*uiNodeObject).text("tag") != "local" {
-		t.Fatal("registration replaced the selected config's routing or DNS")
-	}
+	t.Run("http2 registration disables fallback", func(t *testing.T) {
+		h2Calls := atomic.Int32{}
+		h2Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h2Calls.Add(1) == 1 {
+				io.WriteString(w, `{"id":"mock-device","token":"mock-secret-api-token"}`)
+				return
+			}
+			io.WriteString(w, uiWARPTestEnrollment(t, peerPEM, "172.16.0.2", "2001:db8::2"))
+		}))
+		defer h2Server.Close()
+		probe := NewUIDirectEgressProbe()
+		defer probe.Close()
+		h2Result, err := uiWARPRegister(context.Background(), probe, h2Server.URL, "WARP H2", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var h2Node map[string]any
+		if err = json.Unmarshal([]byte(h2Result), &h2Node); err != nil {
+			t.Fatal(err)
+		}
+		if h2Node["version"] != float64(2) || h2Node["disable_version_fallback"] != true {
+			t.Fatal("HTTP/2 WARP endpoint must disable fallback to HTTP/1.1")
+		}
+		update, err := AddUIConfigNodes(`{"outbounds":[{"type":"direct","tag":"direct"},{"type":"selector","tag":"proxy","outbounds":["direct"]}]}`, "["+h2Result+"]", false)
+		if err != nil || update.Added != 1 {
+			t.Fatal("HTTP/2 WARP endpoint was not appended", err)
+		}
+		if err = CheckConfig(update.Config); err != nil {
+			t.Fatal("HTTP/2 WARP endpoint failed config validation", err)
+		}
+	})
 }
 
 func TestUIWARPHTTPFailuresNeverRetryOrExposeResponse(t *testing.T) {
@@ -638,7 +704,7 @@ func TestUIWARPCompletedEnrollmentSurvivesCancellation(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: body, Header: make(http.Header), Request: request}, nil
 	})
 	task := newUIWARPRegistrationTask(probe)
-	result, err := uiWARPRegister(ctx, task.probe, uiWARPAPI, "WARP", 3)
+	result, err := uiWARPRegister(ctx, task.probe, uiWARPAPI, "WARP", 2)
 	if err != nil || result == "" || !errors.Is(ctx.Err(), context.Canceled) {
 		t.Fatal("complete enrollment was lost at the cancellation boundary", err)
 	}
