@@ -27,8 +27,10 @@ type STDClientConfig struct {
 	ctx                   context.Context
 	config                *tls.Config
 	serverName            string
+	certificateServerName string
 	disableSNI            bool
 	verifyServerName      bool
+	certificatePinSHA256  []byte
 	handshakeTimeout      time.Duration
 	fragment              bool
 	fragmentFallbackDelay time.Duration
@@ -43,16 +45,31 @@ func (c *STDClientConfig) ServerName() string {
 
 func (c *STDClientConfig) SetServerName(serverName string) {
 	c.serverName = serverName
-	if c.disableSNI {
-		c.config.ServerName = ""
-		if c.verifyServerName {
-			c.config.VerifyConnection = verifyConnection(c.config.RootCAs, c.config.Time, serverName)
-		} else {
-			c.config.VerifyConnection = nil
+	if len(c.certificatePinSHA256) > 0 {
+		c.config.ServerName = serverName
+		if c.disableSNI {
+			c.config.ServerName = ""
+		}
+		c.config.VerifyConnection = func(state tls.ConnectionState) error {
+			return VerifyCertificatePinSHA256(c.certificatePinSHA256, c.verificationServerName(), c.config.Time, state.PeerCertificates)
 		}
 		return
 	}
-	c.config.ServerName = serverName
+	if c.disableSNI {
+		c.config.ServerName = ""
+	} else {
+		c.config.ServerName = serverName
+	}
+	if c.verifyServerName {
+		c.config.VerifyConnection = verifyConnection(c.config.RootCAs, c.config.Time, c.verificationServerName())
+	}
+}
+
+func (c *STDClientConfig) verificationServerName() string {
+	if c.certificateServerName != "" {
+		return c.certificateServerName
+	}
+	return c.serverName
 }
 
 func (c *STDClientConfig) NextProtos() []string {
@@ -91,8 +108,10 @@ func (c *STDClientConfig) Clone() Config {
 		ctx:                   c.ctx,
 		config:                c.config.Clone(),
 		serverName:            c.serverName,
+		certificateServerName: c.certificateServerName,
 		disableSNI:            c.disableSNI,
 		verifyServerName:      c.verifyServerName,
+		certificatePinSHA256:  append([]byte(nil), c.certificatePinSHA256...),
 		handshakeTimeout:      c.handshakeTimeout,
 		fragment:              c.fragment,
 		fragmentFallbackDelay: c.fragmentFallbackDelay,
@@ -113,17 +132,25 @@ func (c *STDClientConfig) SetECHConfigList(EncryptedClientHelloConfigList []byte
 }
 
 func NewSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions) (Config, error) {
-	return newSTDClient(ctx, logger, serverAddress, options, false, nil, false)
+	return newSTDClient(ctx, logger, serverAddress, options, false, nil, false, nil)
 }
 
-func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions, allowEmptyServerName bool, domainResolver *option.DomainResolveOptions, directResolver bool) (Config, error) {
+func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions, allowEmptyServerName bool, domainResolver *option.DomainResolveOptions, directResolver bool, clientCertificateProvider func() (*tls.Certificate, error)) (Config, error) {
+	certificatePin, err := parseCertificatePinSHA256(options)
+	if err != nil {
+		return nil, err
+	}
 	var serverName string
 	if options.ServerName != "" {
 		serverName = options.ServerName
 	} else if serverAddress != "" {
 		serverName = serverAddress
 	}
-	if serverName == "" && !options.Insecure && !allowEmptyServerName {
+	verificationServerName := options.CertificateServerName
+	if verificationServerName == "" {
+		verificationServerName = serverName
+	}
+	if verificationServerName == "" && !options.Insecure && !allowEmptyServerName {
 		return nil, errMissingServerName
 	}
 
@@ -132,10 +159,12 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
 	tlsConfig.RootCAs = adapter.RootPoolFromContext(ctx)
 	if options.Insecure {
 		tlsConfig.InsecureSkipVerify = options.Insecure
-	} else if options.DisableSNI {
+	} else if options.DisableSNI || options.CertificateServerName != "" {
 		tlsConfig.InsecureSkipVerify = true
 	}
-	if len(options.CertificateSHA256) > 0 || len(options.CertificatePublicKeySHA256) > 0 {
+	if len(certificatePin) > 0 {
+		tlsConfig.InsecureSkipVerify = true
+	} else if len(options.CertificateSHA256) > 0 || len(options.CertificatePublicKeySHA256) > 0 {
 		if len(options.Certificate) > 0 || options.CertificatePath != "" {
 			return nil, E.New("certificate_sha256 or certificate_public_key_sha256 is conflict with certificate or certificate_path")
 		}
@@ -213,7 +242,14 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
 		}
 		clientKey = content
 	}
-	if len(clientCertificate) > 0 && len(clientKey) > 0 {
+	if clientCertificateProvider != nil {
+		if len(clientCertificate) > 0 || len(clientKey) > 0 {
+			return nil, E.New("dynamic client certificate conflicts with static client certificate or client key")
+		}
+		tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return clientCertificateProvider()
+		}
+	} else if len(clientCertificate) > 0 && len(clientKey) > 0 {
 		keyPair, err := tls.X509KeyPair(clientCertificate, clientKey)
 		if err != nil {
 			return nil, E.Cause(err, "parse client x509 key pair")
@@ -236,8 +272,10 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
 		ctx:                   ctx,
 		config:                &tlsConfig,
 		serverName:            serverName,
+		certificateServerName: options.CertificateServerName,
 		disableSNI:            options.DisableSNI,
-		verifyServerName:      options.DisableSNI && !options.Insecure,
+		verifyServerName:      (options.DisableSNI || options.CertificateServerName != "") && !options.Insecure && len(certificatePin) == 0 && len(options.CertificateSHA256) == 0 && len(options.CertificatePublicKeySHA256) == 0,
+		certificatePinSHA256:  certificatePin,
 		handshakeTimeout:      handshakeTimeout,
 		fragment:              options.Fragment,
 		fragmentFallbackDelay: time.Duration(options.FragmentFallbackDelay),

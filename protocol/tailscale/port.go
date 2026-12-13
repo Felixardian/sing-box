@@ -22,6 +22,10 @@ func (t *Endpoint) PreMatchFlow(network string, destination netip.Addr) adapter.
 	return adapter.PreMatchFlow
 }
 
+func (t *Endpoint) FlowDomainResolveOptions() adapter.DNSQueryOptions {
+	return t.innerDNSQueryOptions
+}
+
 func (t *Endpoint) PortAddresses() (netip.Addr, netip.Addr) {
 	if !t.started.Load() {
 		return netip.Addr{}, netip.Addr{}
@@ -44,6 +48,9 @@ func (t *Endpoint) UpstreamPort() any {
 }
 
 func (t *Endpoint) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
+	if !t.startup.InboundReady() {
+		return tun.FlowVerdict{Action: tun.ActionAccept}
+	}
 	inet4Address, inet6Address := t.PortAddresses()
 	if destination.Addr() == inet4Address || destination.Addr() == inet6Address {
 		if t.systemInterface {
@@ -82,6 +89,9 @@ func (t *Endpoint) JudgeFlow(network uint8, source netip.AddrPort, destination n
 }
 
 func (t *Endpoint) NewDNSPacket(payload []byte, source M.Socksaddr, destination M.Socksaddr, writer N.PacketWriter) {
+	if !t.startup.InboundReady() {
+		return
+	}
 	ctx := log.ContextWithNewID(t.ctx)
 	var metadata adapter.InboundContext
 	metadata.Inbound = t.Tag()
@@ -124,7 +134,11 @@ func (t *Endpoint) WritePackets(packets [][]byte) error {
 	if !t.started.Load() {
 		return E.New("Tailscale is not ready yet")
 	}
-	t.requestResume()
+	if t.onDemand {
+		t.onDemandCtrl.TouchPacket(t.suspended.Load())
+	} else {
+		t.requestResume()
+	}
 	unmatched, err := t.wgEngine.InputPackets(packets)
 	if err != nil || len(unmatched) == 0 {
 		return err

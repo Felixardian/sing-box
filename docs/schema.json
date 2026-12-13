@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sing-box.sagernet.org/schema.json",
+  "$id": "https://raw.githubusercontent.com/reF1nd/sing-box/reF1nd-testing/docs/schema.json",
   "type": "object",
   "properties": {
     "$schema": {
       "type": "string",
       "examples": [
-        "https://sing-box.sagernet.org/schema.json"
+        "https://raw.githubusercontent.com/reF1nd/sing-box/reF1nd-testing/docs/schema.json"
       ]
     },
     "log": {
@@ -106,6 +106,12 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/Outbound"
+      }
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Provider"
       }
     },
     "route": {
@@ -674,9 +680,11 @@
         "external_ui_download_url": {
           "type": "string"
         },
-        "external_ui_download_detour": {
-          "type": "string",
-          "x-tag-reference": "outbound"
+        "external_ui_http_client": {
+          "$ref": "#/$defs/HTTPClientReference"
+        },
+        "external_ui_update_interval": {
+          "$ref": "#/$defs/Duration"
         },
         "secret": {
           "type": "string"
@@ -699,6 +707,51 @@
         },
         "access_control_allow_private_network": {
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CronScript": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "cron": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_update_interval": {
+          "type": "integer"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "argument": {
+          "type": "string"
+        },
+        "http_client": {
+          "$ref": "#/$defs/ScriptHTTPOptions"
+        },
+        "storage_namespace": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -776,6 +829,12 @@
         "tcp_keep_alive_interval": {
           "$ref": "#/$defs/Duration"
         },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "udp_gso": {
+          "type": "boolean"
+        },
         "udp_fragment": {
           "type": "boolean"
         },
@@ -844,6 +903,12 @@
         "reverse_mapping": {
           "type": "boolean"
         },
+        "default_reject_rcode": {
+          "$ref": "#/$defs/DNSRejectRCode"
+        },
+        "allow_resolver_discovery": {
+          "type": "boolean"
+        },
         "strategy": {
           "$ref": "#/$defs/DomainStrategy"
         },
@@ -856,7 +921,20 @@
         "disable_expire": {
           "type": "boolean"
         },
+        "round_robin_cache": {
+          "type": "boolean"
+        },
         "cache_capacity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "min_cache_ttl": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "max_cache_ttl": {
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
@@ -996,6 +1074,42 @@
         {
           "type": "string",
           "enum": [
+            "NOERROR",
+            "FORMERR",
+            "SERVFAIL",
+            "NXDOMAIN",
+            "NOTIMP",
+            "NOTIMPL",
+            "REFUSED",
+            "YXDOMAIN",
+            "YXRRSET",
+            "NXRRSET",
+            "NOTAUTH",
+            "NOTZONE",
+            "DSOTYPENI",
+            "BADSIG",
+            "BADKEY",
+            "BADTIME",
+            "BADMODE",
+            "BADNAME",
+            "BADALG",
+            "BADTRUNC",
+            "BADCOOKIE"
+          ]
+        }
+      ]
+    },
+    "DNSRejectRCode": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 4095
+        },
+        {
+          "type": "string",
+          "enum": [
+            "",
             "NOERROR",
             "FORMERR",
             "SERVFAIL",
@@ -1379,7 +1493,17 @@
                   ]
                 },
                 "clash_mode": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
                 },
                 "network_type": {
                   "anyOf": [
@@ -1825,13 +1949,15 @@
             "race": {
               "type": "boolean"
             },
+            "rcode": {
+              "$ref": "#/$defs/DNSRejectRCode"
+            },
             "method": {
               "type": "string",
               "enum": [
                 "",
                 "default",
-                "drop",
-                "reply"
+                "drop"
               ]
             },
             "no_drop": {
@@ -1967,6 +2093,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -2066,6 +2198,28 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "group"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "servers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "dns_server"
+              }
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "h3"
             },
             "tag": {
@@ -2126,6 +2280,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -2223,7 +2383,7 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/IPAddress"
+                    "type": "string"
                   },
                   {
                     "type": "array",
@@ -2304,6 +2464,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -2463,6 +2629,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -2592,6 +2764,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -2784,6 +2962,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -2954,6 +3138,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -3075,6 +3265,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -3200,6 +3396,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -3357,6 +3559,12 @@
         "tcp_keep_alive_interval": {
           "$ref": "#/$defs/Duration"
         },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "udp_gso": {
+          "type": "boolean"
+        },
         "udp_fragment": {
           "type": "boolean"
         },
@@ -3402,6 +3610,17 @@
         }
       },
       "additionalProperties": false
+    },
+    "DomainMatchStrategy": {
+      "type": "string",
+      "enum": [
+        "",
+        "as_is",
+        "prefer_fqdn",
+        "prefer_sniffhost",
+        "fqdn_only",
+        "sniffhost_only"
+      ]
     },
     "DomainResolver": {
       "anyOf": [
@@ -3458,6 +3677,352 @@
     "Duration": {
       "type": "string",
       "pattern": "^[-+]?(((\\d+(\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|s|m|h|d))+|0)$"
+    },
+    "EBPFLocalOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "dns_mode": {
+          "type": "string",
+          "enum": [
+            "hijack",
+            "respect_policy",
+            "off"
+          ]
+        },
+        "data_plane": {
+          "type": "string",
+          "enum": [
+            "cgroup",
+            "socket_assign"
+          ]
+        },
+        "cgroup_path": {
+          "type": "string"
+        },
+        "ipv6": {
+          "type": "boolean"
+        },
+        "bypass_private_address": {
+          "type": "boolean"
+        },
+        "bypass_rule_set": {
+          "anyOf": [
+            {
+              "type": "string",
+              "x-tag-reference": "rule_set"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "rule_set"
+              }
+            }
+          ]
+        },
+        "bypass_exclude": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IPPrefix"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IPPrefix"
+              }
+            }
+          ]
+        },
+        "include_uid": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            }
+          ]
+        },
+        "include_uid_range": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "exclude_uid": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            }
+          ]
+        },
+        "exclude_uid_range": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "include_android_user": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          ]
+        },
+        "include_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "exclude_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "bypass_port": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            }
+          ]
+        },
+        "bypass_port_range": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "EBPFSharedOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "default_interface": {
+          "type": "boolean"
+        },
+        "data_plane": {
+          "type": "string",
+          "enum": [
+            "socket_assign",
+            "packet_rewrite"
+          ]
+        },
+        "dns_mode": {
+          "type": "string",
+          "enum": [
+            "hijack",
+            "respect_policy",
+            "off"
+          ]
+        },
+        "interface": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "ipv6": {
+          "type": "boolean"
+        },
+        "bypass_private_address": {
+          "type": "boolean"
+        },
+        "bypass_rule_set": {
+          "anyOf": [
+            {
+              "type": "string",
+              "x-tag-reference": "rule_set"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "rule_set"
+              }
+            }
+          ]
+        },
+        "bypass_exclude": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IPPrefix"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IPPrefix"
+              }
+            }
+          ]
+        },
+        "include_source_cidr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IPPrefix"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IPPrefix"
+              }
+            }
+          ]
+        },
+        "exclude_source_cidr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IPPrefix"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IPPrefix"
+              }
+            }
+          ]
+        },
+        "include_mac_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "exclude_mac_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "bypass_port": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            }
+          ]
+        },
+        "bypass_port_range": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Endpoint": {
       "oneOf": [
@@ -3526,6 +4091,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -3577,7 +4148,21 @@
               "minimum": 0,
               "maximum": 65535
             },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -3786,10 +4371,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -3802,7 +4393,27 @@
               "type": "string",
               "x-tag-reference": "inbound"
             },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
+            },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -3996,6 +4607,15 @@
             "tag": {
               "type": "string"
             },
+            "h3_congestion_control": {
+              "type": "string",
+              "enum": [
+                "new_reno",
+                "cubic",
+                "bbr",
+                "none"
+              ]
+            },
             "detour": {
               "type": "string",
               "x-tag-reference": "outbound"
@@ -4052,6 +4672,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -4103,7 +4729,21 @@
               "minimum": 0,
               "maximum": 65535
             },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -4190,11 +4830,21 @@
                 }
               ]
             },
+            "address_mode": {
+              "type": "string",
+              "enum": [
+                "static",
+                "request"
+              ]
+            },
             "advertise_routes": {
               "type": "array",
               "items": {
                 "$ref": "#/$defs/IPPrefix"
               }
+            },
+            "warp": {
+              "$ref": "#/$defs/MASQUEWarpOptions"
             },
             "udp_timeout": {
               "$ref": "#/$defs/Duration"
@@ -4243,7 +4893,484 @@
           "required": [
             "type"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "h3_congestion_control"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "version": {
+                    "enum": [
+                      0,
+                      3
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "warp": {
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ]
+                  }
+                },
+                "required": [
+                  "warp"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "version": {
+                    "enum": [
+                      0,
+                      2,
+                      3
+                    ]
+                  },
+                  "address": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "\\S"
+                      },
+                      {
+                        "type": "array",
+                        "contains": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      }
+                    ]
+                  },
+                  "username": {
+                    "const": ""
+                  },
+                  "password": {
+                    "const": ""
+                  },
+                  "protocol": {
+                    "const": ""
+                  },
+                  "http2_connect_mode": {
+                    "const": ""
+                  },
+                  "capsule_include_context_id": {
+                    "type": "null"
+                  },
+                  "address_mode": {
+                    "const": ""
+                  },
+                  "warp": {
+                    "properties": {
+                      "private_key": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    },
+                    "required": [
+                      "private_key"
+                    ]
+                  },
+                  "tls": {
+                    "properties": {
+                      "engine": {
+                        "const": "go"
+                      },
+                      "reality": {
+                        "properties": {
+                          "enabled": {
+                            "const": false
+                          }
+                        }
+                      },
+                      "client_certificate": {
+                        "enum": [
+                          []
+                        ]
+                      },
+                      "client_certificate_path": {
+                        "const": ""
+                      },
+                      "client_key": {
+                        "enum": [
+                          []
+                        ]
+                      },
+                      "client_key_path": {
+                        "const": ""
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "address"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "version": {
+                          "const": 2
+                        }
+                      },
+                      "required": [
+                        "version"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "advertise_routes": {
+                          "enum": [
+                            []
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "version": {
+                          "enum": [
+                            0,
+                            3
+                          ]
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "tls": {
+                          "properties": {
+                            "utls": {
+                              "properties": {
+                                "enabled": {
+                                  "const": false
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "warp": {
+                          "properties": {
+                            "peer_public_key": {
+                              "type": "string",
+                              "pattern": "\\S"
+                            }
+                          },
+                          "required": [
+                            "peer_public_key"
+                          ]
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "tls": {
+                          "properties": {
+                            "certificate": {
+                              "enum": [
+                                []
+                              ]
+                            },
+                            "certificate_path": {
+                              "const": ""
+                            },
+                            "certificate_sha256": {
+                              "enum": [
+                                []
+                              ]
+                            },
+                            "certificate_public_key_sha256": {
+                              "enum": [
+                                []
+                              ]
+                            },
+                            "certificate_pin_sha256": {
+                              "const": ""
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "tls": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "certificate_public_key_sha256": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "contains": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          },
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "array",
+                                            "contains": {
+                                              "type": "integer"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "certificate_public_key_sha256"
+                              ]
+                            },
+                            {
+                              "properties": {
+                                "certificate_sha256": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "contains": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "\\S"
+                                          },
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "array",
+                                            "contains": {
+                                              "type": "integer"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "certificate_sha256"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "tls"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "tls": {
+                          "properties": {
+                            "certificate": {
+                              "enum": [
+                                []
+                              ]
+                            },
+                            "certificate_path": {
+                              "const": ""
+                            },
+                            "certificate_pin_sha256": {
+                              "const": ""
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ],
+                "anyOf": [
+                  {
+                    "properties": {
+                      "warp": {
+                        "properties": {
+                          "peer_public_key": {
+                            "type": "string",
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "peer_public_key"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "tls": {
+                        "properties": {
+                          "insecure": {
+                            "const": true
+                          }
+                        },
+                        "required": [
+                          "insecure"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tls"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "tls": {
+                        "properties": {
+                          "certificate_public_key_sha256": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "\\S"
+                              },
+                              {
+                                "type": "array",
+                                "contains": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "contains": {
+                                        "type": "integer"
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "certificate_public_key_sha256"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tls"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "tls": {
+                        "properties": {
+                          "certificate_sha256": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "\\S"
+                              },
+                              {
+                                "type": "array",
+                                "contains": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "contains": {
+                                        "type": "integer"
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "certificate_sha256"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tls"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "address_mode": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "address_mode"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "address": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "\\S"
+                      },
+                      {
+                        "type": "array",
+                        "contains": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "address"
+                ]
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -4253,6 +5380,15 @@
             },
             "tag": {
               "type": "string"
+            },
+            "h3_congestion_control": {
+              "type": "string",
+              "enum": [
+                "new_reno",
+                "cubic",
+                "bbr",
+                "none"
+              ]
             },
             "listen": {
               "$ref": "#/$defs/IPAddress"
@@ -4293,10 +5429,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -4309,7 +5451,27 @@
               "type": "string",
               "x-tag-reference": "inbound"
             },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
+            },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -4346,7 +5508,7 @@
             "users": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/User"
+                "$ref": "#/$defs/MASQUEServerUser"
               }
             },
             "version": {
@@ -4438,7 +5600,39 @@
           "required": [
             "type"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "h3_congestion_control"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "version": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "const": 3
+                      },
+                      {
+                        "type": "array",
+                        "contains": {
+                          "const": 3
+                        }
+                      },
+                      {
+                        "enum": [
+                          []
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -4505,6 +5699,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -4548,7 +5748,21 @@
             "fallback_delay": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -4785,6 +5999,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -4836,7 +6056,21 @@
               "minimum": 0,
               "maximum": 65535
             },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -5176,10 +6410,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -5192,7 +6432,27 @@
               "type": "string",
               "x-tag-reference": "inbound"
             },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
+            },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -5448,6 +6708,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -5490,6 +6756,9 @@
             },
             "fallback_delay": {
               "$ref": "#/$defs/Duration"
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
             },
             "state_directory": {
               "type": "string"
@@ -5546,11 +6815,22 @@
                 "type": "string"
               }
             },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
             "system_interface": {
               "type": "boolean"
             },
             "system_interface_name": {
               "type": "string"
+            },
+            "system_interface_gso": {
+              "type": "boolean"
             },
             "system_interface_mtu": {
               "type": "integer",
@@ -5606,7 +6886,18 @@
             "tag": {
               "type": "string"
             },
+            "tcp_congestion_control": {
+              "type": "string",
+              "enum": [
+                "reno",
+                "cubic",
+                "bbr"
+              ]
+            },
             "system": {
+              "type": "boolean"
+            },
+            "gso": {
               "type": "boolean"
             },
             "name": {
@@ -5676,6 +6967,9 @@
             "on_demand": {
               "type": "boolean"
             },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
+            },
             "detour": {
               "type": "string",
               "x-tag-reference": "outbound"
@@ -5732,6 +7026,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -5783,23 +7083,327 @@
         }
       ]
     },
+    "EventScript": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "event": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_update_interval": {
+          "type": "integer"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "argument": {
+          "type": "string"
+        },
+        "http_client": {
+          "$ref": "#/$defs/ScriptHTTPOptions"
+        },
+        "storage_namespace": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "ExperimentalOptions": {
       "type": "object",
       "properties": {
+        "http_rewrite": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "ports": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "packages": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "max_body_bytes": {
+              "type": "integer"
+            },
+            "max_request_body_bytes": {
+              "type": "integer"
+            },
+            "max_response_body_bytes": {
+              "type": "integer"
+            },
+            "header_rewrite": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPHeaderRewrite"
+              }
+            },
+            "url_rewrite": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPURLRewrite"
+              }
+            },
+            "map_remote": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MapRemote"
+              }
+            },
+            "body_rewrite": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPBodyRewrite"
+              }
+            },
+            "map_local": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPMapLocal"
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/RewriteResource"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "mitm": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ports": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "packages": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tcp": {
+              "type": "boolean"
+            },
+            "h2": {
+              "type": "boolean"
+            },
+            "h3": {
+              "type": "boolean"
+            },
+            "skip_server_cert_verify": {
+              "type": "boolean"
+            },
+            "block_quic": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "scripts": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "ports": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "packages": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "max_body_bytes": {
+              "type": "integer"
+            },
+            "http": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPScript"
+              }
+            },
+            "stream": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StreamScript"
+              }
+            },
+            "cron": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CronScript"
+              }
+            },
+            "event": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EventScript"
+              }
+            },
+            "generic": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GenericScript"
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/RewriteResource"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModuleOptions"
+          }
+        },
         "cache_file": {
           "$ref": "#/$defs/CacheFileOptions"
         },
         "clash_api": {
           "$ref": "#/$defs/ClashAPIOptions"
         },
+        "observability": {
+          "$ref": "#/$defs/ObservabilityOptions"
+        },
         "v2ray_api": {
           "$ref": "#/$defs/V2RayAPIOptions"
         },
         "debug": {
           "$ref": "#/$defs/DebugOptions"
+        },
+        "urltest_unified_delay": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
+    },
+    "GenericScript": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_update_interval": {
+          "type": "integer"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "argument": {
+          "type": "string"
+        },
+        "http_client": {
+          "$ref": "#/$defs/ScriptHTTPOptions"
+        },
+        "storage_namespace": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HTTPBodyRewrite": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "match": {
+              "$ref": "#/$defs/HTTPMatch"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string"
+            },
+            "regex": {
+              "type": "string"
+            },
+            "replacement": {
+              "type": "string"
+            },
+            "jq": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "HTTPClient": {
       "type": "object",
@@ -5887,6 +7491,12 @@
         },
         "tcp_keep_alive_interval": {
           "$ref": "#/$defs/Duration"
+        },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "udp_gso": {
+          "type": "boolean"
         },
         "udp_fragment": {
           "type": "boolean"
@@ -6061,6 +7671,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -6162,6 +7778,307 @@
         ]
       }
     },
+    "HTTPHeaderRewrite": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "match": {
+              "$ref": "#/$defs/HTTPMatch"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string"
+            },
+            "header": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            },
+            "regex": {
+              "type": "string"
+            },
+            "replacement": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HTTPMapLocal": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "match": {
+              "$ref": "#/$defs/HTTPMatch"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "integer"
+            },
+            "headers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Header"
+              }
+            },
+            "data_type": {
+              "type": "string"
+            },
+            "data": {
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            },
+            "update_interval": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HTTPMatch": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "all": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPMatch"
+              }
+            }
+          },
+          "required": [
+            "all"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "any": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HTTPMatch"
+              }
+            }
+          },
+          "required": [
+            "any"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "url"
+            },
+            "equals": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "equals"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "url"
+            },
+            "regex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "regex"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "request.method"
+            },
+            "equals": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "equals"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "request.method"
+            },
+            "regex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "regex"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "request.header"
+            },
+            "header": {
+              "type": "string"
+            },
+            "equals": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "equals",
+            "header"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "request.header"
+            },
+            "header": {
+              "type": "string"
+            },
+            "regex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "regex",
+            "header"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "response.status"
+            },
+            "equals": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 999
+            }
+          },
+          "required": [
+            "subject",
+            "equals"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "response.status"
+            },
+            "regex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "regex"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "response.header"
+            },
+            "header": {
+              "type": "string"
+            },
+            "equals": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "equals",
+            "header"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "const": "response.header"
+            },
+            "header": {
+              "type": "string"
+            },
+            "regex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "regex",
+            "header"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "HTTPProxyOptions": {
       "type": "object",
       "properties": {
@@ -6201,6 +8118,112 @@
               }
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "HTTPScript": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/HTTPMatch"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_update_interval": {
+          "type": "integer"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "requires_body": {
+          "type": "boolean"
+        },
+        "binary_body": {
+          "type": "boolean"
+        },
+        "grpc_mode": {
+          "type": "string"
+        },
+        "full_headers": {
+          "type": "boolean"
+        },
+        "max_body_bytes": {
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "argument": {
+          "type": "string"
+        },
+        "http_client": {
+          "$ref": "#/$defs/ScriptHTTPOptions"
+        },
+        "storage_namespace": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HTTPURLRewrite": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "match": {
+              "$ref": "#/$defs/HTTPMatch"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "action": {
+              "type": "string"
+            },
+            "replacement": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Header": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -6304,6 +8327,9 @@
                   }
                 }
               ]
+            },
+            "domain_is_ech": {
+              "type": "boolean"
             },
             "source_ip_cidr": {
               "anyOf": [
@@ -6501,6 +8527,9 @@
                 }
               ]
             },
+            "domain_match_strategy": {
+              "$ref": "#/$defs/DomainMatchStrategy"
+            },
             "network_interface_address": {
               "type": "object",
               "propertyNames": {
@@ -6557,6 +8586,9 @@
               "items": {
                 "$ref": "#/$defs/HeadlessRule"
               }
+            },
+            "domain_match_strategy": {
+              "$ref": "#/$defs/DomainMatchStrategy"
             },
             "invert": {
               "type": "boolean"
@@ -6857,10 +8889,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -6872,6 +8910,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "tls": {
               "$ref": "#/$defs/InboundTLSOptions"
@@ -6894,6 +8938,15 @@
                   }
                 }
               ]
+            },
+            "fallback": {
+              "$ref": "#/$defs/ServerOptions"
+            },
+            "fallback_for_alpn": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ServerOptions"
+              }
             }
           },
           "required": [
@@ -7009,10 +9062,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7024,6 +9083,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "network": {
               "anyOf": [
@@ -7064,10 +9129,78 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "ebpf"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "network": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "tcp",
+                    "udp"
+                  ]
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "tcp",
+                      "udp"
+                    ]
+                  }
+                }
+              ]
+            },
+            "udp_timeout": {
+              "$ref": "#/$defs/UDPTimeout"
+            },
+            "udp_fragment": {
+              "type": "boolean"
+            },
+            "tc_priority": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "local": {
+              "$ref": "#/$defs/EBPFLocalOptions"
+            },
+            "shared": {
+              "$ref": "#/$defs/EBPFSharedOptions"
+            },
+            "fakeip_icmp": {
+              "type": "string",
+              "enum": [
+                "off",
+                "reply"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "http"
             },
             "tag": {
               "type": "string"
+            },
+            "h3_congestion_control": {
+              "type": "string",
+              "enum": [
+                "new_reno",
+                "cubic",
+                "bbr"
+              ]
             },
             "listen": {
               "$ref": "#/$defs/IPAddress"
@@ -7108,10 +9241,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7123,6 +9262,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -7203,7 +9348,37 @@
           "required": [
             "type"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "h3_congestion_control"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "version": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "const": 3
+                      },
+                      {
+                        "type": "array",
+                        "contains": {
+                          "const": 3
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "version"
+                ]
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -7253,10 +9428,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7268,6 +9449,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "up": {
               "anyOf": [
@@ -7400,10 +9587,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7415,6 +9608,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "up_mbps": {
               "type": "integer"
@@ -7644,10 +9843,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7659,6 +9864,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -7729,10 +9940,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7744,6 +9961,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -7837,10 +10060,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7852,6 +10081,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -7907,10 +10142,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -7922,6 +10163,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "network": {
               "anyOf": [
@@ -7978,6 +10225,16 @@
             },
             "managed": {
               "type": "boolean"
+            },
+            "obfs_mode": {
+              "type": "string",
+              "enum": [
+                "http",
+                "tls"
+              ]
+            },
+            "obfs_host": {
+              "type": "string"
             }
           },
           "required": [
@@ -8033,10 +10290,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -8048,6 +10311,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "version": {
               "type": "integer",
@@ -8146,10 +10415,16 @@
                 "tcp_keep_alive_interval": {
                   "$ref": "#/$defs/Duration"
                 },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
                 "tcp_fast_open": {
                   "type": "boolean"
                 },
                 "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "udp_gso": {
                   "type": "boolean"
                 },
                 "udp_fragment": {
@@ -8162,6 +10437,12 @@
                   "type": "string",
                   "x-tag-reference": "inbound"
                 },
+                "proxy_protocol": {
+                  "type": "boolean"
+                },
+                "proxy_protocol_accept_no_header": {
+                  "type": "boolean"
+                },
                 "psk": {
                   "type": "string"
                 },
@@ -8171,12 +10452,18 @@
                     "$ref": "#/$defs/SnellUser"
                   }
                 },
+                "multi_user_authentication": {
+                  "type": "string",
+                  "enum": [
+                    "userkey",
+                    "psk"
+                  ]
+                },
                 "obfs_mode": {
                   "type": "string",
                   "enum": [
                     "none",
-                    "http",
-                    "tls"
+                    "http"
                   ]
                 }
               },
@@ -8237,10 +10524,16 @@
                 "tcp_keep_alive_interval": {
                   "$ref": "#/$defs/Duration"
                 },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
                 "tcp_fast_open": {
                   "type": "boolean"
                 },
                 "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "udp_gso": {
                   "type": "boolean"
                 },
                 "udp_fragment": {
@@ -8253,6 +10546,12 @@
                   "type": "string",
                   "x-tag-reference": "inbound"
                 },
+                "proxy_protocol": {
+                  "type": "boolean"
+                },
+                "proxy_protocol_accept_no_header": {
+                  "type": "boolean"
+                },
                 "psk": {
                   "type": "string"
                 },
@@ -8261,6 +10560,13 @@
                   "items": {
                     "$ref": "#/$defs/SnellUser"
                   }
+                },
+                "multi_user_authentication": {
+                  "type": "string",
+                  "enum": [
+                    "userkey",
+                    "psk"
+                  ]
                 },
                 "mode": {
                   "type": "string",
@@ -8327,10 +10633,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -8342,6 +10654,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -8482,6 +10800,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -8579,10 +10903,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -8594,6 +10924,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "network": {
               "anyOf": [
@@ -8693,10 +11029,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -8708,6 +11050,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -8787,10 +11135,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -8802,6 +11156,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -8945,6 +11305,9 @@
               "type": "integer"
             },
             "auto_redirect": {
+              "type": "boolean"
+            },
+            "auto_redirect_disable_mark_mode": {
               "type": "boolean"
             },
             "auto_redirect_input_mark": {
@@ -9299,10 +11662,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -9315,11 +11684,20 @@
               "type": "string",
               "x-tag-reference": "inbound"
             },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
+            },
             "users": {
               "type": "array",
               "items": {
                 "$ref": "#/$defs/VLESSUser"
               }
+            },
+            "decryption": {
+              "type": "string"
             },
             "tls": {
               "$ref": "#/$defs/InboundTLSOptions"
@@ -9384,10 +11762,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -9399,6 +11783,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "users": {
               "type": "array",
@@ -9530,6 +11920,12 @@
         "tcp_keep_alive_interval": {
           "$ref": "#/$defs/Duration"
         },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "udp_gso": {
+          "type": "boolean"
+        },
         "udp_fragment": {
           "type": "boolean"
         },
@@ -9615,6 +12011,19 @@
         },
         "server_name": {
           "type": "string"
+        },
+        "server_names": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
         },
         "insecure": {
           "type": "boolean"
@@ -9838,6 +12247,9 @@
         },
         "reality": {
           "$ref": "#/$defs/InboundRealityOptions"
+        },
+        "reject_unknown_sni": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -9875,6 +12287,100 @@
         },
         "timestamp": {
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MASQUEServerUser": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IPAddress"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IPAddress"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "MASQUEWarpOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "private_key": {
+          "type": "string"
+        },
+        "peer_public_key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MapRemote": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/HTTPMatch"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "replacement": {
+          "type": "string"
+        },
+        "preserve_host": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModuleOptions": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "updated_at": {
+          "type": "integer"
         }
       },
       "additionalProperties": false
@@ -9954,6 +12460,12 @@
         },
         "tcp_keep_alive_interval": {
           "$ref": "#/$defs/Duration"
+        },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "udp_gso": {
+          "type": "boolean"
         },
         "udp_fragment": {
           "type": "boolean"
@@ -10355,7 +12867,17 @@
               ]
             },
             "clash_mode": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
             },
             "network_type": {
               "anyOf": [
@@ -10820,6 +13342,9 @@
                 }
               ]
             },
+            "domain_is_ech": {
+              "type": "boolean"
+            },
             "source_ip_cidr": {
               "anyOf": [
                 {
@@ -11004,7 +13529,17 @@
               ]
             },
             "clash_mode": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
             },
             "network_type": {
               "anyOf": [
@@ -11188,6 +13723,9 @@
             "rule_set_ip_cidr_match_source": {
               "type": "boolean"
             },
+            "domain_match_strategy": {
+              "$ref": "#/$defs/DomainMatchStrategy"
+            },
             "invert": {
               "type": "boolean"
             }
@@ -11212,6 +13750,9 @@
               "items": {
                 "$ref": "#/$defs/NestedRule"
               }
+            },
+            "domain_match_strategy": {
+              "$ref": "#/$defs/DomainMatchStrategy"
             },
             "invert": {
               "type": "boolean"
@@ -11279,6 +13820,27 @@
         },
         "token": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ObservabilityOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "recent_connections": {
+          "type": "integer"
+        },
+        "recent_ttl": {
+          "$ref": "#/$defs/Duration"
+        },
+        "top_k_size": {
+          "type": "integer"
+        },
+        "expose_sensitive": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -12134,6 +14696,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -12202,6 +14770,9 @@
             },
             "client_metadata": {
               "type": "string"
+            },
+            "disable_reuse": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -12244,6 +14815,9 @@
             },
             "iproute2_rule_index": {
               "type": "integer"
+            },
+            "domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
             }
           },
           "required": [
@@ -12316,6 +14890,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -12358,6 +14938,19 @@
             },
             "fallback_delay": {
               "$ref": "#/$defs/Duration"
+            },
+            "direct_domain_strategy": {
+              "$ref": "#/$defs/DomainStrategy"
+            },
+            "proxy_protocol": {
+              "type": "integer",
+              "enum": [
+                0,
+                1,
+                2
+              ],
+              "minimum": 0,
+              "maximum": 255
             }
           },
           "required": [
@@ -12373,6 +14966,14 @@
             },
             "tag": {
               "type": "string"
+            },
+            "h3_congestion_control": {
+              "type": "string",
+              "enum": [
+                "new_reno",
+                "cubic",
+                "bbr"
+              ]
             },
             "detour": {
               "type": "string",
@@ -12429,6 +15030,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -12508,6 +15115,9 @@
             "disable_version_fallback": {
               "type": "boolean"
             },
+            "udp_fast_open": {
+              "type": "boolean"
+            },
             "idle_timeout": {
               "$ref": "#/$defs/Duration"
             },
@@ -12549,7 +15159,28 @@
           "required": [
             "type"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "h3_congestion_control"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "version": {
+                    "enum": [
+                      3
+                    ]
+                  }
+                },
+                "required": [
+                  "version"
+                ]
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -12615,6 +15246,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -12857,6 +15494,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -13057,6 +15700,59 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "loadbalance"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "outbounds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "outbound"
+              }
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "provider"
+              }
+            },
+            "exclude": {
+              "type": "string"
+            },
+            "include": {
+              "type": "string"
+            },
+            "use_all_providers": {
+              "type": "boolean"
+            },
+            "url": {
+              "type": "string"
+            },
+            "interval": {
+              "$ref": "#/$defs/Duration"
+            },
+            "idle_timeout": {
+              "$ref": "#/$defs/Duration"
+            },
+            "ttl": {
+              "$ref": "#/$defs/Duration"
+            },
+            "strategy": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "naive"
             },
             "tag": {
@@ -13117,6 +15813,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -13253,6 +15955,21 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "pass"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "selector"
             },
             "tag": {
@@ -13264,6 +15981,22 @@
                 "type": "string",
                 "x-tag-reference": "outbound"
               }
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "provider"
+              }
+            },
+            "exclude": {
+              "type": "string"
+            },
+            "include": {
+              "type": "string"
+            },
+            "use_all_providers": {
+              "type": "boolean"
             },
             "default": {
               "type": "string",
@@ -13342,6 +16075,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -13546,6 +16285,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -13629,7 +16374,7 @@
                   "type": "string"
                 },
                 "version": {
-                  "const": 4
+                  "const": 1
                 },
                 "detour": {
                   "type": "string",
@@ -13686,6 +16431,12 @@
                 },
                 "tcp_keep_alive_interval": {
                   "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
+                "udp_gso": {
+                  "type": "boolean"
                 },
                 "udp_fragment": {
                   "type": "boolean"
@@ -13796,6 +16547,696 @@
                   "type": "string"
                 },
                 "version": {
+                  "const": 2
+                },
+                "detour": {
+                  "type": "string",
+                  "x-tag-reference": "outbound"
+                },
+                "bind_interface": {
+                  "type": "string"
+                },
+                "inet4_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "inet6_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "bind_address_no_port": {
+                  "type": "boolean"
+                },
+                "protect_path": {
+                  "type": "string"
+                },
+                "routing_mark": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reuse_addr": {
+                  "type": "boolean"
+                },
+                "netns": {
+                  "type": "string",
+                  "x-tag-reference": "network_namespace"
+                },
+                "connect_timeout": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_fast_open": {
+                  "type": "boolean"
+                },
+                "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "disable_tcp_keep_alive": {
+                  "type": "boolean"
+                },
+                "tcp_keep_alive": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
+                "udp_gso": {
+                  "type": "boolean"
+                },
+                "udp_fragment": {
+                  "type": "boolean"
+                },
+                "domain_resolver": {
+                  "$ref": "#/$defs/DomainResolver"
+                },
+                "network_strategy": {
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "fallback",
+                    "hybrid"
+                  ]
+                },
+                "network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_delay": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "server": {
+                  "type": "string"
+                },
+                "server_port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "psk": {
+                  "type": "string"
+                },
+                "userkey": {
+                  "type": "string"
+                },
+                "reuse": {
+                  "type": "boolean"
+                },
+                "network": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "obfs_mode": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "http",
+                    "tls"
+                  ]
+                },
+                "obfs_host": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "snell"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "version": {
+                  "const": 3
+                },
+                "detour": {
+                  "type": "string",
+                  "x-tag-reference": "outbound"
+                },
+                "bind_interface": {
+                  "type": "string"
+                },
+                "inet4_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "inet6_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "bind_address_no_port": {
+                  "type": "boolean"
+                },
+                "protect_path": {
+                  "type": "string"
+                },
+                "routing_mark": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reuse_addr": {
+                  "type": "boolean"
+                },
+                "netns": {
+                  "type": "string",
+                  "x-tag-reference": "network_namespace"
+                },
+                "connect_timeout": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_fast_open": {
+                  "type": "boolean"
+                },
+                "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "disable_tcp_keep_alive": {
+                  "type": "boolean"
+                },
+                "tcp_keep_alive": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
+                "udp_gso": {
+                  "type": "boolean"
+                },
+                "udp_fragment": {
+                  "type": "boolean"
+                },
+                "domain_resolver": {
+                  "$ref": "#/$defs/DomainResolver"
+                },
+                "network_strategy": {
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "fallback",
+                    "hybrid"
+                  ]
+                },
+                "network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_delay": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "server": {
+                  "type": "string"
+                },
+                "server_port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "psk": {
+                  "type": "string"
+                },
+                "userkey": {
+                  "type": "string"
+                },
+                "reuse": {
+                  "type": "boolean"
+                },
+                "network": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "obfs_mode": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "http",
+                    "tls"
+                  ]
+                },
+                "obfs_host": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "snell"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "version": {
+                  "const": 4
+                },
+                "detour": {
+                  "type": "string",
+                  "x-tag-reference": "outbound"
+                },
+                "bind_interface": {
+                  "type": "string"
+                },
+                "inet4_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "inet6_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "bind_address_no_port": {
+                  "type": "boolean"
+                },
+                "protect_path": {
+                  "type": "string"
+                },
+                "routing_mark": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reuse_addr": {
+                  "type": "boolean"
+                },
+                "netns": {
+                  "type": "string",
+                  "x-tag-reference": "network_namespace"
+                },
+                "connect_timeout": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_fast_open": {
+                  "type": "boolean"
+                },
+                "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "disable_tcp_keep_alive": {
+                  "type": "boolean"
+                },
+                "tcp_keep_alive": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
+                "udp_gso": {
+                  "type": "boolean"
+                },
+                "udp_fragment": {
+                  "type": "boolean"
+                },
+                "domain_resolver": {
+                  "$ref": "#/$defs/DomainResolver"
+                },
+                "network_strategy": {
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "fallback",
+                    "hybrid"
+                  ]
+                },
+                "network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_delay": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "server": {
+                  "type": "string"
+                },
+                "server_port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "psk": {
+                  "type": "string"
+                },
+                "userkey": {
+                  "type": "string"
+                },
+                "reuse": {
+                  "type": "boolean"
+                },
+                "network": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "obfs_mode": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "http"
+                  ]
+                },
+                "obfs_host": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "snell"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "version": {
+                  "const": 5
+                },
+                "detour": {
+                  "type": "string",
+                  "x-tag-reference": "outbound"
+                },
+                "bind_interface": {
+                  "type": "string"
+                },
+                "inet4_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "inet6_bind_address": {
+                  "$ref": "#/$defs/IPAddress"
+                },
+                "bind_address_no_port": {
+                  "type": "boolean"
+                },
+                "protect_path": {
+                  "type": "string"
+                },
+                "routing_mark": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reuse_addr": {
+                  "type": "boolean"
+                },
+                "netns": {
+                  "type": "string",
+                  "x-tag-reference": "network_namespace"
+                },
+                "connect_timeout": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_fast_open": {
+                  "type": "boolean"
+                },
+                "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "disable_tcp_keep_alive": {
+                  "type": "boolean"
+                },
+                "tcp_keep_alive": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
+                "udp_gso": {
+                  "type": "boolean"
+                },
+                "udp_fragment": {
+                  "type": "boolean"
+                },
+                "domain_resolver": {
+                  "$ref": "#/$defs/DomainResolver"
+                },
+                "network_strategy": {
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "fallback",
+                    "hybrid"
+                  ]
+                },
+                "network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_network_type": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InterfaceType"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/InterfaceType"
+                      }
+                    }
+                  ]
+                },
+                "fallback_delay": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "server": {
+                  "type": "string"
+                },
+                "server_port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "psk": {
+                  "type": "string"
+                },
+                "userkey": {
+                  "type": "string"
+                },
+                "reuse": {
+                  "type": "boolean"
+                },
+                "network": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "obfs_mode": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "http"
+                  ]
+                },
+                "obfs_host": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "snell"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "version": {
                   "const": 6
                 },
                 "detour": {
@@ -13853,6 +17294,12 @@
                 },
                 "tcp_keep_alive_interval": {
                   "$ref": "#/$defs/Duration"
+                },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
+                "udp_gso": {
+                  "type": "boolean"
                 },
                 "udp_fragment": {
                   "type": "boolean"
@@ -13942,6 +17389,9 @@
                     "unshaped",
                     "unsafe-raw"
                   ]
+                },
+                "quic_proxy_mode": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -14016,6 +17466,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -14127,6 +17583,9 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "inner_domain_resolver": {
+              "$ref": "#/$defs/DomainResolver"
             }
           },
           "required": [
@@ -14198,6 +17657,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -14466,6 +17931,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -14579,6 +18050,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -14711,6 +18188,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -14866,6 +18349,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -15031,6 +18520,22 @@
                 "x-tag-reference": "outbound"
               }
             },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-tag-reference": "provider"
+              }
+            },
+            "exclude": {
+              "type": "string"
+            },
+            "include": {
+              "type": "string"
+            },
+            "use_all_providers": {
+              "type": "boolean"
+            },
             "url": {
               "type": "string"
             },
@@ -15047,6 +18552,9 @@
             },
             "interrupt_exist_connections": {
               "type": "boolean"
+            },
+            "fallback": {
+              "$ref": "#/$defs/URLTestFallbackOptions"
             }
           },
           "required": [
@@ -15119,6 +18627,12 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
+            },
             "udp_fragment": {
               "type": "boolean"
             },
@@ -15174,6 +18688,9 @@
               "type": "string"
             },
             "flow": {
+              "type": "string"
+            },
+            "encryption": {
               "type": "string"
             },
             "network": {
@@ -15279,6 +18796,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -15494,6 +19017,9 @@
         "server_name": {
           "type": "string"
         },
+        "certificate_server_name": {
+          "type": "string"
+        },
         "insecure": {
           "type": "boolean"
         },
@@ -15647,6 +19173,9 @@
             }
           ]
         },
+        "certificate_pin_sha256": {
+          "type": "string"
+        },
         "client_certificate": {
           "anyOf": [
             {
@@ -15751,6 +19280,637 @@
       },
       "additionalProperties": false
     },
+    "OverrideAnyTLSOptions": {
+      "type": "object",
+      "properties": {
+        "client_metadata": {
+          "type": "string"
+        },
+        "disable_reuse": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverrideDialerOptions": {
+      "type": "object",
+      "properties": {
+        "detour": {
+          "type": "string",
+          "x-tag-reference": "outbound"
+        },
+        "bind_interface": {
+          "type": "string"
+        },
+        "inet4_bind_address": {
+          "$ref": "#/$defs/IPAddress"
+        },
+        "inet6_bind_address": {
+          "$ref": "#/$defs/IPAddress"
+        },
+        "protect_path": {
+          "type": "string"
+        },
+        "routing_mark": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "reuse_addr": {
+          "type": "boolean"
+        },
+        "connect_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "tcp_fast_open": {
+          "type": "boolean"
+        },
+        "tcp_multi_path": {
+          "type": "boolean"
+        },
+        "tcp_keep_alive": {
+          "$ref": "#/$defs/Duration"
+        },
+        "tcp_keep_alive_interval": {
+          "$ref": "#/$defs/Duration"
+        },
+        "udp_gso": {
+          "type": "boolean"
+        },
+        "udp_fragment": {
+          "type": "boolean"
+        },
+        "domain_resolver": {
+          "$ref": "#/$defs/DomainResolver"
+        },
+        "network_strategy": {
+          "type": "string",
+          "enum": [
+            "default",
+            "fallback",
+            "hybrid"
+          ]
+        },
+        "network_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InterfaceType"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InterfaceType"
+              }
+            }
+          ]
+        },
+        "fallback_network_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InterfaceType"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InterfaceType"
+              }
+            }
+          ]
+        },
+        "fallback_delay": {
+          "$ref": "#/$defs/Duration"
+        },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "disable_tcp_keep_alive": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverrideECHOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "config": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "pq_signature_schemes_enabled": {
+          "type": "boolean"
+        },
+        "dynamic_record_sizing_disabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverrideEndpointOptions": {
+      "type": "object",
+      "properties": {
+        "on_demand": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverrideRealityOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "public_key": {
+          "type": "string"
+        },
+        "short_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverrideTLSOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "disable_sni": {
+          "type": "boolean"
+        },
+        "server_name": {
+          "type": "string"
+        },
+        "certificate_server_name": {
+          "type": "string"
+        },
+        "insecure": {
+          "type": "boolean"
+        },
+        "alpn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "min_version": {
+          "type": "string"
+        },
+        "max_version": {
+          "type": "string"
+        },
+        "cipher_suites": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "curve_preferences": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "P256",
+                "P384",
+                "P521",
+                "X25519",
+                "X25519MLKEM768"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "P256",
+                  "P384",
+                  "P521",
+                  "X25519",
+                  "X25519MLKEM768"
+                ]
+              }
+            }
+          ]
+        },
+        "certificate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "certificate_path": {
+          "type": "string"
+        },
+        "certificate_public_key_sha256": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  }
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "client_certificate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "client_certificate_path": {
+          "type": "string"
+        },
+        "client_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "client_key_path": {
+          "type": "string"
+        },
+        "certificate_pin_sha256": {
+          "type": "string"
+        },
+        "fragment": {
+          "type": "boolean"
+        },
+        "fragment_fallback_delay": {
+          "$ref": "#/$defs/Duration"
+        },
+        "record_fragment": {
+          "type": "boolean"
+        },
+        "kernel_tx": {
+          "type": "boolean"
+        },
+        "kernel_rx": {
+          "type": "boolean"
+        },
+        "ech": {
+          "$ref": "#/$defs/OverrideECHOptions"
+        },
+        "utls": {
+          "$ref": "#/$defs/OverrideUTLSOptions"
+        },
+        "reality": {
+          "$ref": "#/$defs/OverrideRealityOptions"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverrideUTLSOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Provider": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "inline"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "outbounds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Outbound"
+              }
+            },
+            "endpoints": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Endpoint"
+              }
+            },
+            "health_check": {
+              "$ref": "#/$defs/ProviderHealthCheckOptions"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "local"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "health_check": {
+              "$ref": "#/$defs/ProviderHealthCheckOptions"
+            },
+            "override_dialer": {
+              "$ref": "#/$defs/OverrideDialerOptions"
+            },
+            "override_endpoint": {
+              "$ref": "#/$defs/OverrideEndpointOptions"
+            },
+            "override_tls": {
+              "$ref": "#/$defs/OverrideTLSOptions"
+            },
+            "override_anytls": {
+              "$ref": "#/$defs/OverrideAnyTLSOptions"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "remote"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "user_agent": {
+                  "type": "string"
+                },
+                "http_client": {
+                  "$ref": "#/$defs/HTTPClientReference"
+                },
+                "update_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "exclude": {
+                  "type": "string"
+                },
+                "include": {
+                  "type": "string"
+                },
+                "health_check": {
+                  "$ref": "#/$defs/ProviderHealthCheckOptions"
+                },
+                "override_dialer": {
+                  "$ref": "#/$defs/OverrideDialerOptions"
+                },
+                "override_endpoint": {
+                  "$ref": "#/$defs/OverrideEndpointOptions"
+                },
+                "override_tls": {
+                  "$ref": "#/$defs/OverrideTLSOptions"
+                },
+                "override_anytls": {
+                  "$ref": "#/$defs/OverrideAnyTLSOptions"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "remote"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "user_agent": {
+                  "type": "string"
+                },
+                "http_client": {
+                  "$ref": "#/$defs/HTTPClientReference"
+                },
+                "update_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "exclude": {
+                  "type": "string"
+                },
+                "include": {
+                  "type": "string"
+                },
+                "health_check": {
+                  "$ref": "#/$defs/ProviderHealthCheckOptions"
+                },
+                "override_dialer": {
+                  "$ref": "#/$defs/OverrideDialerOptions"
+                },
+                "override_endpoint": {
+                  "$ref": "#/$defs/OverrideEndpointOptions"
+                },
+                "override_tls": {
+                  "$ref": "#/$defs/OverrideTLSOptions"
+                },
+                "override_anytls": {
+                  "$ref": "#/$defs/OverrideAnyTLSOptions"
+                }
+              },
+              "required": [
+                "type",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "remote"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "initial_path": {
+                  "type": "string"
+                },
+                "user_agent": {
+                  "type": "string"
+                },
+                "http_client": {
+                  "$ref": "#/$defs/HTTPClientReference"
+                },
+                "update_interval": {
+                  "$ref": "#/$defs/Duration"
+                },
+                "exclude": {
+                  "type": "string"
+                },
+                "include": {
+                  "type": "string"
+                },
+                "health_check": {
+                  "$ref": "#/$defs/ProviderHealthCheckOptions"
+                },
+                "override_dialer": {
+                  "$ref": "#/$defs/OverrideDialerOptions"
+                },
+                "override_endpoint": {
+                  "$ref": "#/$defs/OverrideEndpointOptions"
+                },
+                "override_tls": {
+                  "$ref": "#/$defs/OverrideTLSOptions"
+                },
+                "override_anytls": {
+                  "$ref": "#/$defs/OverrideAnyTLSOptions"
+                }
+              },
+              "required": [
+                "type",
+                "initial_path"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      ]
+    },
+    "ProviderHealthCheckOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration"
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RewriteResource": {
+      "type": "object",
+      "properties": {
+        "data_type": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        },
+        "update_interval": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
     "RouteOptions": {
       "type": "object",
       "properties": {
@@ -15845,6 +20005,15 @@
         },
         "default_http_client": {
           "type": "string"
+        },
+        "default_domain_match_strategy": {
+          "type": "string",
+          "enum": [
+            "",
+            "as_is",
+            "prefer_fqdn",
+            "prefer_sniffhost"
+          ]
         }
       },
       "additionalProperties": false
@@ -16024,6 +20193,9 @@
                       }
                     }
                   ]
+                },
+                "domain_is_ech": {
+                  "type": "boolean"
                 },
                 "source_ip_cidr": {
                   "anyOf": [
@@ -16209,7 +20381,17 @@
                   ]
                 },
                 "clash_mode": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
                 },
                 "network_type": {
                   "anyOf": [
@@ -16393,6 +20575,9 @@
                 "rule_set_ip_cidr_match_source": {
                   "type": "boolean"
                 },
+                "domain_match_strategy": {
+                  "$ref": "#/$defs/DomainMatchStrategy"
+                },
                 "invert": {
                   "type": "boolean"
                 }
@@ -16425,6 +20610,9 @@
                   "items": {
                     "$ref": "#/$defs/NestedRule"
                   }
+                },
+                "domain_match_strategy": {
+                  "$ref": "#/$defs/DomainMatchStrategy"
                 },
                 "invert": {
                   "type": "boolean"
@@ -16722,6 +20910,17 @@
           "type": "object",
           "properties": {
             "action": {
+              "const": "sniff-override-destination"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
               "const": "resolve"
             },
             "server": {
@@ -16747,6 +20946,9 @@
             },
             "client_subnet": {
               "$ref": "#/$defs/IPAddressOrPrefix"
+            },
+            "match_only": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -16857,9 +21059,6 @@
             "url": {
               "type": "string"
             },
-            "initial_path": {
-              "type": "string"
-            },
             "http_client": {
               "$ref": "#/$defs/HTTPClientReference"
             },
@@ -16872,8 +21071,118 @@
             "tag"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "remote"
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "source",
+                "binary"
+              ]
+            },
+            "url": {
+              "type": "string"
+            },
+            "http_client": {
+              "$ref": "#/$defs/HTTPClientReference"
+            },
+            "update_interval": {
+              "$ref": "#/$defs/Duration"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tag",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "remote"
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "source",
+                "binary"
+              ]
+            },
+            "url": {
+              "type": "string"
+            },
+            "initial_path": {
+              "type": "string"
+            },
+            "http_client": {
+              "$ref": "#/$defs/HTTPClientReference"
+            },
+            "update_interval": {
+              "$ref": "#/$defs/Duration"
+            }
+          },
+          "required": [
+            "type",
+            "tag",
+            "initial_path"
+          ],
+          "additionalProperties": false
         }
       ]
+    },
+    "ScriptHTTPOptions": {
+      "type": "object",
+      "properties": {
+        "allowed_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "max_requests": {
+          "type": "integer"
+        },
+        "max_body_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
     },
     "ServerOptions": {
       "type": "object",
@@ -16939,10 +21248,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -16954,6 +21269,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "secret": {
               "type": "string"
@@ -17070,10 +21391,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -17085,6 +21412,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "outbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "tls": {
               "$ref": "#/$defs/InboundTLSOptions"
@@ -17158,10 +21491,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -17173,6 +21512,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "tls": {
               "$ref": "#/$defs/InboundTLSOptions"
@@ -17286,6 +21631,12 @@
                         },
                         "tcp_keep_alive_interval": {
                           "$ref": "#/$defs/Duration"
+                        },
+                        "tcp_keep_alive_count": {
+                          "type": "integer"
+                        },
+                        "udp_gso": {
+                          "type": "boolean"
                         },
                         "udp_fragment": {
                           "type": "boolean"
@@ -17468,6 +21819,12 @@
                           },
                           "tcp_keep_alive_interval": {
                             "$ref": "#/$defs/Duration"
+                          },
+                          "tcp_keep_alive_count": {
+                            "type": "integer"
+                          },
+                          "udp_gso": {
+                            "type": "boolean"
                           },
                           "udp_fragment": {
                             "type": "boolean"
@@ -17660,10 +22017,16 @@
                     "tcp_keep_alive_interval": {
                       "$ref": "#/$defs/Duration"
                     },
+                    "tcp_keep_alive_count": {
+                      "type": "integer"
+                    },
                     "tcp_fast_open": {
                       "type": "boolean"
                     },
                     "tcp_multi_path": {
+                      "type": "boolean"
+                    },
+                    "udp_gso": {
                       "type": "boolean"
                     },
                     "udp_fragment": {
@@ -17675,6 +22038,12 @@
                     "detour": {
                       "type": "string",
                       "x-tag-reference": "inbound"
+                    },
+                    "proxy_protocol": {
+                      "type": "boolean"
+                    },
+                    "proxy_protocol_accept_no_header": {
+                      "type": "boolean"
                     }
                   },
                   "additionalProperties": false
@@ -17735,10 +22104,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -17750,6 +22125,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "tls": {
               "$ref": "#/$defs/InboundTLSOptions"
@@ -17845,10 +22226,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -17860,6 +22247,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "outbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "tls": {
               "$ref": "#/$defs/InboundTLSOptions"
@@ -17976,10 +22369,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -17991,6 +22390,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -18046,10 +22451,16 @@
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
             },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
             "tcp_fast_open": {
               "type": "boolean"
             },
             "tcp_multi_path": {
+              "type": "boolean"
+            },
+            "udp_gso": {
               "type": "boolean"
             },
             "udp_fragment": {
@@ -18061,6 +22472,12 @@
             "detour": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "proxy_protocol": {
+              "type": "boolean"
+            },
+            "proxy_protocol_accept_no_header": {
+              "type": "boolean"
             },
             "servers": {
               "type": "object",
@@ -18144,6 +22561,12 @@
             },
             "tcp_keep_alive_interval": {
               "$ref": "#/$defs/Duration"
+            },
+            "tcp_keep_alive_count": {
+              "type": "integer"
+            },
+            "udp_gso": {
+              "type": "boolean"
             },
             "udp_fragment": {
               "type": "boolean"
@@ -18265,10 +22688,16 @@
                 "tcp_keep_alive_interval": {
                   "$ref": "#/$defs/Duration"
                 },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
                 "tcp_fast_open": {
                   "type": "boolean"
                 },
                 "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "udp_gso": {
                   "type": "boolean"
                 },
                 "udp_fragment": {
@@ -18280,6 +22709,12 @@
                 "detour": {
                   "type": "string",
                   "x-tag-reference": "inbound"
+                },
+                "proxy_protocol": {
+                  "type": "boolean"
+                },
+                "proxy_protocol_accept_no_header": {
+                  "type": "boolean"
                 },
                 "devices": {
                   "type": "array",
@@ -18344,10 +22779,16 @@
                 "tcp_keep_alive_interval": {
                   "$ref": "#/$defs/Duration"
                 },
+                "tcp_keep_alive_count": {
+                  "type": "integer"
+                },
                 "tcp_fast_open": {
                   "type": "boolean"
                 },
                 "tcp_multi_path": {
+                  "type": "boolean"
+                },
+                "udp_gso": {
                   "type": "boolean"
                 },
                 "udp_fragment": {
@@ -18359,6 +22800,12 @@
                 "detour": {
                   "type": "string",
                   "x-tag-reference": "inbound"
+                },
+                "proxy_protocol": {
+                  "type": "boolean"
+                },
+                "proxy_protocol_accept_no_header": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -18437,6 +22884,12 @@
         },
         "tcp_keep_alive_interval": {
           "$ref": "#/$defs/Duration"
+        },
+        "tcp_keep_alive_count": {
+          "type": "integer"
+        },
+        "udp_gso": {
+          "type": "boolean"
         },
         "udp_fragment": {
           "type": "boolean"
@@ -18536,6 +22989,63 @@
         },
         "userkey": {
           "type": "string"
+        },
+        "psk": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StreamScript": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "script_path": {
+          "type": "string"
+        },
+        "script_update_interval": {
+          "type": "integer"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "argument": {
+          "type": "string"
+        },
+        "http_client": {
+          "$ref": "#/$defs/ScriptHTTPOptions"
+        },
+        "storage_namespace": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "binary_body": {
+          "type": "boolean"
+        },
+        "max_body_bytes": {
+          "type": "integer"
         }
       },
       "additionalProperties": false
@@ -18600,6 +23110,18 @@
           "pattern": "^[-+]?(((\\d+(\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|s|m|h|d))+|0)$"
         }
       ]
+    },
+    "URLTestFallbackOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_delay": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
     },
     "USBIPDeviceMatch": {
       "type": "object",

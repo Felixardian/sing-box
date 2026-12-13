@@ -12,7 +12,6 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/common/dialer"
-	"github.com/sagernet/sing-box/common/iponly"
 	"github.com/sagernet/sing-box/common/listener"
 	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
@@ -35,29 +34,46 @@ import (
 
 var (
 	_ adapter.OutboundWithPreferredRoutes = (*ServerEndpoint)(nil)
-	_ adapter.FlowOutbound                = (*ServerEndpoint)(nil)
+	_ adapter.FlowOutboundDomainResolver  = (*ServerEndpoint)(nil)
 	_ adapter.ConnectionHandler           = (*serverConnectionHandler)(nil)
+	_ adapter.LocalAddressEndpoint        = (*ServerEndpoint)(nil)
 	_ dialer.PacketDialerWithDestination  = (*ServerEndpoint)(nil)
 	_ masque.ServerHandler                = (*ServerEndpoint)(nil)
 )
 
 type ServerEndpoint struct {
 	endpointBase
-	ctx            context.Context
-	dnsRouter      adapter.DNSRouter
-	listener       *listener.Listener
-	httpServer     *http.Server
-	tlsConfig      tls.ServerConfig
-	http3          bool
-	quicOptions    option.QUICOptions
-	server         *masque.Server
-	deviceOptions  *device.Options
-	device         device.Device
-	localAddresses []netip.Prefix
-	started        atomic.Bool
+	ctx                  context.Context
+	dnsRouter            adapter.DNSRouter
+	listener             *listener.Listener
+	httpServer           *http.Server
+	tlsConfig            tls.ServerConfig
+	http3                bool
+	quicOptions          option.QUICOptions
+	h3CongestionControl  option.H3CongestionControl
+	server               *masque.Server
+	deviceOptions        *device.Options
+	device               device.Device
+	localAddresses       []netip.Prefix
+	localAddressSnapshot adapter.EndpointLocalAddresses
+	started              atomic.Bool
+	innerDNSQueryOptions adapter.DNSQueryOptions
 }
 
 func NewServerEndpoint(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.MASQUEServerEndpointOptions) (adapter.Endpoint, error) {
+	if err := options.TCPCongestionControl.Validate(); err != nil {
+		return nil, err
+	}
+	if err := options.H3CongestionControl.Validate(options.Versions(), true); err != nil {
+		return nil, err
+	}
+	if options.H3CongestionControl != "" && http.ConfigureHTTP3ListenerFunc == nil {
+		return nil, E.New("h3_congestion_control requires QUIC support in this build")
+	}
+	innerDNSQueryOptions, err := dialer.NewInnerDNSQueryOptions(ctx, options.InnerDomainResolver)
+	if err != nil {
+		return nil, E.Cause(err, "inner domain resolver")
+	}
 	if options.MTU == 0 {
 		options.MTU = masque.DefaultMTU
 	}
@@ -83,17 +99,49 @@ func NewServerEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 			system:  options.System,
 			network: service.FromContext[adapter.NetworkManager](ctx),
 		},
-		ctx:            ctx,
-		dnsRouter:      service.FromContext[adapter.DNSRouter](ctx),
-		http3:          serveHTTP3,
-		quicOptions:    options.HTTP3Options,
-		localAddresses: options.Address,
+		ctx:                  ctx,
+		dnsRouter:            service.FromContext[adapter.DNSRouter](ctx),
+		innerDNSQueryOptions: innerDNSQueryOptions,
+		http3:                serveHTTP3,
+		quicOptions:          options.HTTP3Options,
+		h3CongestionControl:  options.H3CongestionControl,
+		localAddresses:       options.Address,
+		localAddressSnapshot: endpoint.BuildLocalAddresses(options.Address, options.System),
+	}
+	authUsers := make([]auth.User, 0, len(options.Users))
+	usernameCount := make(map[string]int, len(options.Users))
+	var userAddresses map[string][]netip.Addr
+	for _, user := range options.Users {
+		authUsers = append(authUsers, auth.User{
+			Username: user.Username,
+			Password: user.Password,
+		})
+		usernameCount[user.Username]++
+		if len(user.Address) == 0 {
+			continue
+		}
+		if user.Username == "" {
+			return nil, E.New("masque user with reserved address requires a non-empty username")
+		}
+		if userAddresses == nil {
+			userAddresses = make(map[string][]netip.Addr)
+		}
+		if _, exists := userAddresses[user.Username]; exists {
+			return nil, E.New("duplicate username with reserved address: ", user.Username)
+		}
+		userAddresses[user.Username] = slices.Clone(user.Address)
+	}
+	for username := range userAddresses {
+		if usernameCount[username] > 1 {
+			return nil, E.New("duplicate username with reserved address: ", username)
+		}
 	}
 	server, err := masque.NewServer(masque.ServerOptions{
 		Context:         ctx,
 		Logger:          logger,
 		Path:            options.Path,
 		Address:         options.Address,
+		UserAddresses:   userAddresses,
 		AdvertiseRoutes: options.AdvertiseRoutes,
 		Resolve:         serverEndpoint.resolve,
 		Handler:         serverEndpoint,
@@ -103,7 +151,7 @@ func NewServerEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 	}
 	serverEndpoint.server = server
 	serverEndpoint.httpServer = http.NewServer(http.ServerOptions{
-		Authenticator: auth.NewAuthenticator(options.Users),
+		Authenticator: auth.NewAuthenticator(authUsers),
 		Logger:        logger,
 		HTTP1:         serveHTTP1,
 		HTTP2:         serveHTTP2,
@@ -142,7 +190,7 @@ func NewServerEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 }
 
 func (s *ServerEndpoint) resolve(ctx context.Context, domain string) ([]netip.Addr, error) {
-	return s.dnsRouter.Lookup(ctx, domain, adapter.DNSQueryOptions{})
+	return s.dnsRouter.Lookup(ctx, domain, s.innerDNSQueryOptions)
 }
 
 func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
@@ -176,7 +224,7 @@ func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
 		}
 		scope.Add(s.listener.Close)
 		if s.http3 {
-			http3Server, listenErr := s.httpServer.ListenHTTP3(s.ctx, s.logger, s.listener, nil, s.tlsConfig, s.quicOptions)
+			http3Server, listenErr := s.httpServer.ListenHTTP3(s.ctx, s.logger, s.listener, nil, s.tlsConfig, s.quicOptions, s.h3CongestionControl)
 			if listenErr != nil {
 				return listenErr
 			}
@@ -228,6 +276,17 @@ func (s *ServerEndpoint) NewOutboundQueue(handler func(packetBuffers []*buf.Buff
 
 func (s *ServerEndpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {
 	return adapter.PreMatchFlow
+}
+
+func (s *ServerEndpoint) LocalAddresses() adapter.EndpointLocalAddresses {
+	if !s.started.Load() {
+		return adapter.EndpointLocalAddresses{}
+	}
+	return s.localAddressSnapshot
+}
+
+func (s *ServerEndpoint) FlowDomainResolveOptions() adapter.DNSQueryOptions {
+	return s.innerDNSQueryOptions
 }
 
 func (s *ServerEndpoint) PortAddresses() (netip.Addr, netip.Addr) {
@@ -292,17 +351,18 @@ func (s *ServerEndpoint) DialContext(ctx context.Context, network string, destin
 	if !s.started.Load() {
 		return nil, E.New("endpoint is not ready yet")
 	}
+	localDialer := endpoint.NewLocalAwareDialer(s.ctx, s, s.device)
 	if destination.IsDomain() {
-		destinationAddresses, err := s.dnsRouter.Lookup(ctx, destination.Fqdn, adapter.DNSQueryOptions{})
+		destinationAddresses, err := s.dnsRouter.Lookup(ctx, destination.Fqdn, s.innerDNSQueryOptions)
 		if err != nil {
 			return nil, err
 		}
-		return N.DialSerial(ctx, s.device, network, destination, destinationAddresses)
+		return N.DialSerial(ctx, localDialer, network, destination, destinationAddresses)
 	}
 	if !destination.Addr.IsValid() {
 		return nil, E.New("invalid destination: ", destination)
 	}
-	return s.device.DialContext(ctx, network, destination)
+	return localDialer.DialContext(ctx, network, destination)
 }
 
 func (s *ServerEndpoint) ListenPacketWithDestination(ctx context.Context, destination M.Socksaddr) (net.PacketConn, netip.Addr, error) {
@@ -310,25 +370,32 @@ func (s *ServerEndpoint) ListenPacketWithDestination(ctx context.Context, destin
 	if !s.started.Load() {
 		return nil, netip.Addr{}, E.New("endpoint is not ready yet")
 	}
+	localDialer := endpoint.NewLocalAwareDialer(s.ctx, s, s.device)
 	if destination.IsDomain() {
-		destinationAddresses, err := s.dnsRouter.Lookup(ctx, destination.Fqdn, adapter.DNSQueryOptions{})
+		destinationAddresses, err := s.dnsRouter.Lookup(ctx, destination.Fqdn, s.innerDNSQueryOptions)
 		if err != nil {
 			return nil, netip.Addr{}, err
 		}
-		packetConn, destinationAddress, err := N.ListenSerial(ctx, s.device, destination, destinationAddresses)
+		packetConn, destinationAddress, err := N.ListenSerial(ctx, localDialer, destination, destinationAddresses)
 		if err != nil {
 			return nil, netip.Addr{}, err
 		}
-		return iponly.NewPacketConn(s.logger, packetConn), destinationAddress, nil
+		if localDialer.UsedLocal() {
+			return packetConn, destinationAddress, nil
+		}
+		return endpoint.WrapRemotePacketConn(s.logger, s, packetConn), destinationAddress, nil
 	}
-	packetConn, err := s.device.ListenPacket(ctx, destination)
+	packetConn, err := localDialer.ListenPacket(ctx, destination)
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
-	if destination.IsIP() {
-		return iponly.NewPacketConn(s.logger, packetConn), destination.Addr, nil
+	if localDialer.UsedLocal() {
+		return packetConn, destination.Addr.Unmap(), nil
 	}
-	return iponly.NewPacketConn(s.logger, packetConn), netip.Addr{}, nil
+	if destination.IsIP() {
+		return endpoint.WrapRemotePacketConn(s.logger, s, packetConn), destination.Addr, nil
+	}
+	return endpoint.WrapRemotePacketConn(s.logger, s, packetConn), netip.Addr{}, nil
 }
 
 func (s *ServerEndpoint) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -347,5 +414,5 @@ func (s *ServerEndpoint) PreferredDomain(metadata *adapter.InboundContext, domai
 }
 
 func (s *ServerEndpoint) PreferredAddress(metadata *adapter.InboundContext, address netip.Addr) bool {
-	return s.started.Load() && s.server.Contains(address)
+	return s.started.Load() && s.server.ContainsRoute(address, preferredProtocol(metadata, address))
 }

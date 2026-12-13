@@ -322,8 +322,9 @@ func QUICClientHelloDebug(ctx context.Context, metadata *adapter.InboundContext,
 		metadata.SniffContext = fragments
 		return E.Cause1(ErrNeedMoreData, err)
 	}
-	if domain := M.ParseSocksaddrHostPort(fingerprint.ServerName, 0).Fqdn; domain != "" && (domain != metadata.ECHPublicName || !slices.Contains(fingerprint.Extensions, extensionEncryptedClientHello)) {
-		metadata.Domain = domain
+	metadata.SniffHasECHExtension = slices.Contains(fingerprint.Extensions, extensionEncryptedClientHello)
+	if domain := M.ParseSocksaddrHostPort(fingerprint.ServerName, 0).Fqdn; domain != "" {
+		metadata.SniffHost = domain
 	}
 	if onHello != nil {
 		onHello(buffer.Bytes())
@@ -391,4 +392,15 @@ type qCryptoFragment struct {
 	offset  uint64
 	length  uint64
 	payload []byte
+}
+
+func QUICShortHeader(_ context.Context, metadata *adapter.InboundContext, packet []byte) error {
+	if len(packet) == 0 {
+		return E.New("empty packet")
+	}
+	if packet[0]&0xc0 != 0x40 {
+		return E.New("not a QUIC short header packet")
+	}
+	metadata.Protocol = C.ProtocolQUIC
+	return nil
 }

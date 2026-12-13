@@ -3,15 +3,18 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/common/badhttp"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/tls"
@@ -45,6 +48,7 @@ type HTTPSTransport struct {
 	logger           logger.ContextLogger
 	dialer           N.Dialer
 	destination      *url.URL
+	method           string
 	headers          http.Header
 	serverAddr       M.Socksaddr
 	fallback         *atomic.Bool
@@ -99,9 +103,20 @@ func NewHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options
 	if path == "" {
 		path = "/dns-query"
 	}
-	err = badhttp.URLSetPath(&destinationURL, path)
+	pathPart, rawQuery, hasQuery := strings.Cut(path, "?")
+	err = badhttp.URLSetPath(&destinationURL, pathPart)
 	if err != nil {
 		return nil, err
+	}
+	if hasQuery {
+		if strings.EqualFold(options.Method, http.MethodGet) {
+			if _, err = url.ParseQuery(rawQuery); err != nil {
+				return nil, E.Cause(err, "parse path query")
+			}
+		} else if _, err = url.QueryUnescape(rawQuery); err != nil {
+			return nil, E.Cause(err, "parse path query")
+		}
+		destinationURL.RawQuery = rawQuery
 	}
 	serverAddr := options.DNSServerAddressOptions.Build()
 	if serverAddr.Port == 0 {
@@ -115,6 +130,7 @@ func NewHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options
 		logger,
 		transportDialer,
 		&destinationURL,
+		options.Method,
 		headers,
 		serverAddr,
 		tlsConfig,
@@ -126,10 +142,14 @@ func NewHTTPSRaw(
 	logger log.ContextLogger,
 	dialer N.Dialer,
 	destination *url.URL,
+	method string,
 	headers http.Header,
 	serverAddr M.Socksaddr,
 	tlsConfig tls.Config,
 ) *HTTPSTransport {
+	if method == "" {
+		method = http.MethodPost
+	}
 	if tlsConfig != nil {
 		dialer = tls.NewDialer(dialer, tlsConfig)
 	}
@@ -142,6 +162,7 @@ func NewHTTPSRaw(
 		TransportAdapter: adapter,
 		logger:           logger,
 		dialer:           dialer,
+		method:           method,
 		destination:      destination,
 		headers:          headers,
 		serverAddr:       serverAddr,
@@ -225,17 +246,40 @@ func (t *HTTPSTransport) exchange(ctx context.Context, message *mDNS.Msg) (*mDNS
 		requestBuffer.Release()
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, t.destination.String(), bytes.NewReader(rawMessage))
+	destination := *t.destination
+	var request *http.Request
+	var body io.Reader
+	switch t.method {
+	case http.MethodGet:
+		query := destination.Query()
+		query.Set("dns", base64.RawURLEncoding.EncodeToString(rawMessage))
+		destination.RawQuery = query.Encode()
+	case http.MethodPost:
+		body = bytes.NewReader(rawMessage)
+	}
+	request, err = http.NewRequestWithContext(ctx, t.method, destination.String(), body)
 	if err != nil {
 		requestBuffer.Release()
 		return nil, err
 	}
 	request.Header = t.headers.Clone()
-	request.Header.Set("Content-Type", MimeType)
+	if t.method == http.MethodPost {
+		request.Header.Set("Content-Type", MimeType)
+	}
 	request.Header.Set("Accept", MimeType)
-	t.transportAccess.Lock()
-	currentTransport := t.transport
-	t.transportAccess.Unlock()
+	var currentTransport *HTTPSTransportWrapper
+	if endpoint.StartupOwnerFromContext(ctx) != nil {
+		// Endpoint underlay/peer resolutions must not coalesce onto an outer
+		// http2 dial that may itself be blocked waiting on that endpoint.
+		var fallback atomic.Bool
+		fallback.Store(t.fallback.Load())
+		currentTransport = NewHTTPSTransportWrapper(t.dialer, t.serverAddr, &fallback)
+		defer currentTransport.Close()
+	} else {
+		t.transportAccess.Lock()
+		currentTransport = t.transport
+		t.transportAccess.Unlock()
+	}
 	response, err := currentTransport.RoundTrip(request)
 	requestBuffer.Release()
 	if err != nil {

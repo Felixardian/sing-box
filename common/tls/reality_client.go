@@ -60,7 +60,7 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
 		return nil, E.New("spoof is unsupported in reality")
 	}
 
-	uClient, err := newUTLSClient(ctx, logger, serverAddress, options, allowEmptyServerName, nil, false)
+	uClient, err := newUTLSClient(ctx, logger, serverAddress, options, allowEmptyServerName, nil, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
 		nowTime = time.Now()
 	}
 	verifier := &realityVerifier{
-		serverName:  e.uClient.ServerName(),
+		serverName:  e.uClient.verificationServerName(),
 		rootCAs:     uConfig.RootCAs,
 		currentTime: nowTime,
 	}

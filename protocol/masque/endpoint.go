@@ -15,6 +15,7 @@ import (
 	"github.com/sagernet/sing-box/transport/device"
 	"github.com/sagernet/sing-box/transport/masque"
 	"github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -38,21 +39,28 @@ func newDeviceOptions(ctx context.Context, logger log.ContextLogger, handler tun
 	if udpTimeout == 0 {
 		udpTimeout = C.UDPTimeout
 	}
+	gso := options.System
+	if options.GSO != nil {
+		gso = *options.GSO
+	}
+
 	return &device.Options{
-		Context:             ctx,
-		Logger:              logger,
-		System:              options.System,
-		Handler:             handler,
-		UDPTimeout:          udpTimeout,
-		ICMPTimeout:         C.ICMPTimeout,
-		UDPMapping:          tun.NATMapping(options.UDPMapping),
-		UDPFiltering:        tun.NATFiltering(options.UDPFiltering),
-		UDPNATMax:           options.UDPNATMax,
-		InterfaceFinder:     service.FromContext[adapter.NetworkManager](ctx).InterfaceFinder(),
-		Name:                options.Name,
-		NamePrefix:          "masque",
-		MTU:                 options.MTU,
-		PacketFrontHeadroom: masque.PacketHeadroom,
+		TCPCongestionControl: string(options.TCPCongestionControl),
+		Context:              ctx,
+		Logger:               logger,
+		System:               options.System,
+		GSO:                  gso,
+		Handler:              handler,
+		UDPTimeout:           udpTimeout,
+		ICMPTimeout:          C.ICMPTimeout,
+		UDPMapping:           tun.NATMapping(options.UDPMapping),
+		UDPFiltering:         tun.NATFiltering(options.UDPFiltering),
+		UDPNATMax:            options.UDPNATMax,
+		InterfaceFinder:      service.FromContext[adapter.NetworkManager](ctx).InterfaceFinder(),
+		Name:                 options.Name,
+		NamePrefix:           "masque",
+		MTU:                  options.MTU,
+		PacketFrontHeadroom:  masque.PacketHeadroom,
 		Configuration: device.Configuration{
 			MTU:     options.MTU,
 			Address: address,
@@ -124,4 +132,23 @@ func loopbackAddressFor(address netip.Addr) netip.Addr {
 		return netip.AddrFrom4([4]uint8{127, 0, 0, 1})
 	}
 	return netip.IPv6Loopback()
+}
+
+func preferredProtocol(metadata *adapter.InboundContext, address netip.Addr) uint8 {
+	if metadata == nil {
+		return 0
+	}
+	switch metadata.Network {
+	case N.NetworkTCP:
+		return uint8(header.TCPProtocolNumber)
+	case N.NetworkUDP:
+		return uint8(header.UDPProtocolNumber)
+	case N.NetworkICMP:
+		if address.Is6() {
+			return uint8(header.ICMPv6ProtocolNumber)
+		}
+		return uint8(header.ICMPv4ProtocolNumber)
+	default:
+		return 0
+	}
 }

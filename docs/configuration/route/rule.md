@@ -87,6 +87,7 @@ icon: material/new-box
         "domain_regex": [
           "^stun\\..+"
         ],
+        "domain_is_ech": true,
         "geosite": [
           "cn"
         ],
@@ -144,7 +145,9 @@ icon: material/new-box
         "user_id": [
           1000
         ],
-        "clash_mode": "direct",
+        "clash_mode": [
+          "direct"
+        ],
         "network_type": [
           "wifi"
         ],
@@ -283,6 +286,14 @@ Match domain using keyword.
 
 Match domain using regular expression.
 
+#### domain_is_ech
+
+When set to true, matches after a TLS or QUIC ClientHello has been sniffed if it contains the ECH extension and its outer SNI matches the ECH public name learned for the original destination.
+
+Place rules that use this condition after a sniff action. The public name is learned from DNS HTTPS records when DNS reverse mapping or FakeIP is enabled. The outer SNI remains available as the sniffed hostname.
+
+This condition always uses the sniffed SNI. `domain_match_strategy` selects the hostname for the other domain conditions.
+
 #### geosite
 
 !!! failure "Deprecated in sing-box 1.8.0"
@@ -405,7 +416,7 @@ Match Clash mode.
 
 !!! quote ""
 
-    Only supported in graphical clients on Android and Apple platforms.
+    Only supported in graphical clients on Android and Apple platforms and in the Android core.
 
 Match network type.
 
@@ -484,8 +495,12 @@ Match specified outbounds' preferred routes.
 |-------------|----------------------------------------------------|
 | `tailscale` | Match MagicDNS domains and peers' allowed IPs      |
 | `wireguard` | Match peers's allowed IPs                          |
+| `openvpn-client` | Match pushed routes and DNS domains |
+| `openconnect` | Match pushed routes, split DNS, and search domains |
 | `ikev2-client` | Match negotiated routes and split DNS domains |
 | `ikev2-server` | Match addresses assigned to clients |
+| `masque-client` | Match routes advertised by the server |
+| `masque-server` | Match addresses assigned to clients and routes advertised by clients |
 | `bridge`    | Match all addresses except local addresses of the machine, only in [pre-match](/configuration/shared/pre-match/) |
 
 #### dns_server_address

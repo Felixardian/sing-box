@@ -75,24 +75,8 @@ func NewRedirectServer(
 }
 
 func (s *RedirectServer) Start() error {
-	if s.tunOptions != nil && s.tunOptions.DNSModeOrDefault() == DNSModeHijack {
-		s.hijackDNS = len(s.tunOptions.DNSAddress) == 0
-		if !s.useNFTables {
-			inet4DNS, err := s.tunOptions.Inet4DNSAddress()
-			if err != nil {
-				return err
-			}
-			if len(inet4DNS) > 0 {
-				s.dnsServer4 = inet4DNS[0]
-			}
-		}
-		inet6DNS, err := s.tunOptions.Inet6DNSAddress()
-		if err != nil {
-			return err
-		}
-		if len(inet6DNS) > 0 {
-			s.dnsServer6 = inet6DNS[0]
-		}
+	if err := s.prepareStart(); err != nil {
+		return err
 	}
 	var listenConfig net.ListenConfig
 	// listenConfig.KeepAlive = C.TCPKeepAliveInitial
@@ -112,7 +96,48 @@ func (s *RedirectServer) Start() error {
 	if err != nil {
 		return err
 	}
-	s.listener = listener.(*net.TCPListener)
+	return s.startWithListener(listener.(*net.TCPListener), &listenConfig)
+}
+
+// StartWithListener starts the redirect server on a listener created by the
+// platform (for example by a root service, so the socket is owned by root
+// rather than the app user). The caller must have applied any transparent
+// socket options before handing the listener over.
+func (s *RedirectServer) StartWithListener(listener *net.TCPListener) error {
+	if err := s.prepareStart(); err != nil {
+		return err
+	}
+	var listenConfig net.ListenConfig
+	listenConfig.KeepAlive = 10 * time.Minute
+	return s.startWithListener(listener, &listenConfig)
+}
+
+func (s *RedirectServer) prepareStart() error {
+	if s.tunOptions != nil && s.tunOptions.DNSModeOrDefault() == DNSModeHijack {
+		s.hijackDNS = len(s.tunOptions.DNSAddress) == 0
+		if !s.useNFTables {
+			inet4DNS, err := s.tunOptions.Inet4DNSAddress()
+			if err != nil {
+				return err
+			}
+			if len(inet4DNS) > 0 {
+				s.dnsServer4 = inet4DNS[0]
+			}
+		}
+		inet6DNS, err := s.tunOptions.Inet6DNSAddress()
+		if err != nil {
+			return err
+		}
+		if len(inet6DNS) > 0 {
+			s.dnsServer6 = inet6DNS[0]
+		}
+	}
+	return nil
+}
+
+func (s *RedirectServer) startWithListener(listener *net.TCPListener, listenConfig *net.ListenConfig) error {
+	s.listener = listener
+	var err error
 	if s.packetHandler != nil && s.dnsServer6.IsValid() {
 		var conn net.PacketConn
 		conn, err = listenConfig.ListenPacket(s.ctx, "udp6", "[::]:0")

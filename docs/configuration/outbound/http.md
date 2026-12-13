@@ -14,7 +14,9 @@
   "path": "",
   "headers": {},
   "version": 0,
+  // "h3_congestion_control": "bbr",
   "disable_version_fallback": false,
+  "udp_fast_open": false,
   "tls": {},
 
   ... // HTTP2 Fields / QUIC Fields
@@ -71,6 +73,28 @@ When `3`, [HTTP2 Fields](#http2-fields) are replaced by [QUIC Fields](#quic-fiel
 !!! question "Since sing-box 1.15.0"
 
 Disable automatic fallback to lower HTTP version.
+
+#### h3_congestion_control
+
+Selects the local sender congestion controller for HTTP/3 connections. Applies only to HTTP/3.
+
+Available values: `new_reno`, `cubic`, `bbr`. HTTP proxies reject `none` at startup.
+
+Omitting the field preserves the existing defaults: NewReno on the client and BBR on the server. BBR uses the Standard profile; profile and bandwidth parameters are not exposed. The setting affects only local sending, so the two peers may select different algorithms.
+
+When configured, `version` must explicitly be `3`. Builds without QUIC support reject this setting.
+
+This field does not change version fallback. Client fallback remains controlled by `disable_version_fallback`; the setting has no effect after fallback to HTTP/1 or HTTP/2.
+
+#### udp_fast_open
+
+Send UDP packets over `connect-udp` without waiting for the proxy's response. Disabled by default.
+
+The tunnel is ready once the request is sent; the response is verified asynchronously in the background under the handshake timeout. A rejected or timed-out request (for example `407` or `405`) closes the stream and is reported as a connection error on subsequent reads or writes instead of a dial error. Version fallback is unaffected.
+
+For HTTP/3, the client still waits for the server's SETTINGS so it knows whether QUIC datagrams can be used. Early QUIC datagrams may be dropped by servers that do not buffer datagrams for request streams they have not accepted yet.
+
+Only `connect-udp` is affected; TCP `CONNECT` always waits for the response.
 
 #### tls
 

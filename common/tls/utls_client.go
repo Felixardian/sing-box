@@ -31,8 +31,10 @@ type UTLSClientConfig struct {
 	ctx                   context.Context
 	config                *utls.Config
 	serverName            string
+	certificateServerName string
 	disableSNI            bool
 	verifyServerName      bool
+	certificatePinSHA256  []byte
 	handshakeTimeout      time.Duration
 	id                    utls.ClientHelloID
 	fragment              bool
@@ -48,16 +50,32 @@ func (c *UTLSClientConfig) ServerName() string {
 
 func (c *UTLSClientConfig) SetServerName(serverName string) {
 	c.serverName = serverName
-	if c.disableSNI {
-		c.config.ServerName = ""
-		if c.verifyServerName {
-			c.config.InsecureServerNameToVerify = serverName
-		} else {
-			c.config.InsecureServerNameToVerify = ""
+	if len(c.certificatePinSHA256) > 0 {
+		c.config.ServerName = serverName
+		if c.disableSNI {
+			c.config.ServerName = ""
+		}
+		c.config.InsecureServerNameToVerify = ""
+		c.config.VerifyConnection = func(state utls.ConnectionState) error {
+			return VerifyCertificatePinSHA256(c.certificatePinSHA256, c.verificationServerName(), c.config.Time, state.PeerCertificates)
 		}
 		return
 	}
-	c.config.ServerName = serverName
+	if c.disableSNI {
+		c.config.ServerName = ""
+	} else {
+		c.config.ServerName = serverName
+	}
+	if c.verifyServerName {
+		c.config.InsecureServerNameToVerify = c.verificationServerName()
+	}
+}
+
+func (c *UTLSClientConfig) verificationServerName() string {
+	if c.certificateServerName != "" {
+		return c.certificateServerName
+	}
+	return c.serverName
 }
 
 func (c *UTLSClientConfig) NextProtos() []string {
@@ -103,8 +121,10 @@ func (c *UTLSClientConfig) Clone() Config {
 		ctx:                   c.ctx,
 		config:                c.config.Clone(),
 		serverName:            c.serverName,
+		certificateServerName: c.certificateServerName,
 		disableSNI:            c.disableSNI,
 		verifyServerName:      c.verifyServerName,
+		certificatePinSHA256:  append([]byte(nil), c.certificatePinSHA256...),
 		handshakeTimeout:      c.handshakeTimeout,
 		id:                    c.id,
 		fragment:              c.fragment,
@@ -205,17 +225,25 @@ func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
 }
 
 func NewUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions) (Config, error) {
-	return newUTLSClient(ctx, logger, serverAddress, options, false, nil, false)
+	return newUTLSClient(ctx, logger, serverAddress, options, false, nil, false, nil)
 }
 
-func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions, allowEmptyServerName bool, domainResolver *option.DomainResolveOptions, directResolver bool) (Config, error) {
+func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions, allowEmptyServerName bool, domainResolver *option.DomainResolveOptions, directResolver bool, clientCertificateProvider func() (*tls.Certificate, error)) (Config, error) {
+	certificatePin, err := parseCertificatePinSHA256(options)
+	if err != nil {
+		return nil, err
+	}
 	var serverName string
 	if options.ServerName != "" {
 		serverName = options.ServerName
 	} else if serverAddress != "" {
 		serverName = serverAddress
 	}
-	if serverName == "" && !options.Insecure && !allowEmptyServerName {
+	verificationServerName := options.CertificateServerName
+	if verificationServerName == "" {
+		verificationServerName = serverName
+	}
+	if verificationServerName == "" && !options.Insecure && !allowEmptyServerName {
 		return nil, errMissingServerName
 	}
 
@@ -224,12 +252,16 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 	tlsConfig.RootCAs = adapter.RootPoolFromContext(ctx)
 	if options.Insecure {
 		tlsConfig.InsecureSkipVerify = options.Insecure
-	} else if options.DisableSNI {
+	} else if options.DisableSNI || options.CertificateServerName != "" {
 		if options.Reality != nil && options.Reality.Enabled {
-			return nil, E.New("disable_sni is unsupported in reality")
+			if options.DisableSNI {
+				return nil, E.New("disable_sni is unsupported in reality")
+			}
 		}
 	}
-	if len(options.CertificateSHA256) > 0 || len(options.CertificatePublicKeySHA256) > 0 {
+	if len(certificatePin) > 0 {
+		tlsConfig.InsecureSkipVerify = true
+	} else if len(options.CertificateSHA256) > 0 || len(options.CertificatePublicKeySHA256) > 0 {
 		if len(options.Certificate) > 0 || options.CertificatePath != "" {
 			return nil, E.New("certificate_sha256 or certificate_public_key_sha256 is conflict with certificate or certificate_path")
 		}
@@ -304,7 +336,35 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 		}
 		clientKey = content
 	}
-	if len(clientCertificate) > 0 && len(clientKey) > 0 {
+	if clientCertificateProvider != nil {
+		if len(clientCertificate) > 0 || len(clientKey) > 0 {
+			return nil, E.New("dynamic client certificate conflicts with static client certificate or client key")
+		}
+		tlsConfig.GetClientCertificate = func(*utls.CertificateRequestInfo) (*utls.Certificate, error) {
+			cert, err := clientCertificateProvider()
+			if err != nil {
+				return nil, err
+			}
+			if cert == nil {
+				return &utls.Certificate{}, nil
+			}
+			var supportedSigAlgs []utls.SignatureScheme
+			if len(cert.SupportedSignatureAlgorithms) > 0 {
+				supportedSigAlgs = make([]utls.SignatureScheme, len(cert.SupportedSignatureAlgorithms))
+				for i, alg := range cert.SupportedSignatureAlgorithms {
+					supportedSigAlgs[i] = utls.SignatureScheme(alg)
+				}
+			}
+			return &utls.Certificate{
+				Certificate:                  cert.Certificate,
+				PrivateKey:                   cert.PrivateKey,
+				SupportedSignatureAlgorithms: supportedSigAlgs,
+				OCSPStaple:                   cert.OCSPStaple,
+				SignedCertificateTimestamps:  cert.SignedCertificateTimestamps,
+				Leaf:                         cert.Leaf,
+			}, nil
+		}
+	} else if len(clientCertificate) > 0 && len(clientKey) > 0 {
 		keyPair, err := utls.X509KeyPair(clientCertificate, clientKey)
 		if err != nil {
 			return nil, E.Cause(err, "parse client x509 key pair")
@@ -331,8 +391,10 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 		ctx:                   ctx,
 		config:                &tlsConfig,
 		serverName:            serverName,
+		certificateServerName: options.CertificateServerName,
 		disableSNI:            options.DisableSNI,
-		verifyServerName:      options.DisableSNI && !options.Insecure,
+		verifyServerName:      (options.DisableSNI || options.CertificateServerName != "") && !options.Insecure && len(certificatePin) == 0 && len(options.CertificateSHA256) == 0 && len(options.CertificatePublicKeySHA256) == 0,
+		certificatePinSHA256:  certificatePin,
 		handshakeTimeout:      handshakeTimeout,
 		id:                    id,
 		fragment:              options.Fragment,

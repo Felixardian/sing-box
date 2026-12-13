@@ -13,7 +13,6 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
-	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/logger"
 	"github.com/sagernet/sing/service/filemanager"
 )
@@ -21,10 +20,13 @@ import (
 func manualUpdateTestSet(t *testing.T, url string) *RemoteRuleSet {
 	t.Helper()
 	ctx, cancel := context.WithCancel(filemanager.WithDefault(context.Background(), "", t.TempDir(), os.Getuid(), os.Getgid()))
-	s := &RemoteRuleSet{ctx: ctx, cancel: cancel, logger: logger.NOP(), tag: "remote", url: url,
-		httpClient: &http.Client{}, options: option.RuleSet{Format: C.RuleSetFormatSource}, updateInterval: time.Hour}
+	s := &RemoteRuleSet{
+		abstractRuleSet: abstractRuleSet{ctx: ctx, logger: logger.NOP(), tag: "remote", format: C.RuleSetFormatSource},
+		cancel:          cancel, url: url,
+		httpClient: &http.Client{}, updateInterval: time.Hour,
+	}
 	s.IncRef()
-	if err := s.loadBytes([]byte(`{"version":4,"rules":[{"domain":["old.test"]}]}`)); err != nil {
+	if err := s.loadBytes([]byte(`{"version":4,"rules":[{"domain":["old.test"]}]}`), s); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })

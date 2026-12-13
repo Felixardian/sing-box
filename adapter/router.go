@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-tun"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -20,13 +21,18 @@ type Router interface {
 	PreMatch(metadata InboundContext, firstPacket []byte) PreMatchResult
 	HijackDNSPacket(ctx context.Context, payload []byte, writer N.PacketWriter, metadata InboundContext)
 	ConnectionRouterEx
+	RuleSets() []RuleSet
 	RuleSet(tag string) (RuleSet, bool)
 	Rules() []Rule
 	NeedFindProcess() bool
 	NeedFindNeighbor() bool
 	NeighborResolver() NeighborResolver
+	Rule(uuid string) (Rule, bool)
 	AppendTracker(tracker ConnectionTracker)
 	ResetNetwork()
+	DefaultDomainMatchStrategy() C.DomainMatchStrategy
+
+	Reload()
 }
 
 type PreMatchAction uint8
@@ -38,6 +44,7 @@ const (
 	PreMatchDrop
 	PreMatchBypass
 	PreMatchHijackDNS
+	PreMatchLocal
 )
 
 type PreMatchResult struct {
@@ -57,6 +64,7 @@ func JudgeFlow(router Router, metadata InboundContext, network uint8, source net
 	metadata.Source = M.SocksaddrFromNetIP(source)
 	metadata.Destination = M.SocksaddrFromNetIP(destination)
 	if networkName == N.NetworkICMP {
+		metadata.ICMPEchoID = source.Port()
 		metadata.Source.Port = 0
 		metadata.Destination.Port = 0
 	}
@@ -88,6 +96,8 @@ func JudgeFlow(router Router, metadata InboundContext, network uint8, source net
 		return tun.FlowVerdict{Action: tun.ActionBypass, Port: port, UDPTimeout: result.UDPTimeout, NewTracker: result.NewTracker}
 	case PreMatchHijackDNS:
 		return tun.FlowVerdict{Action: tun.ActionHijackDNS}
+	case PreMatchLocal:
+		return tun.FlowVerdict{Action: tun.ActionAccept}
 	default:
 		return tun.FlowVerdict{Action: tun.ActionAccept}
 	}
@@ -113,6 +123,10 @@ type ConnectionRouterEx interface {
 
 type RuleSet interface {
 	Name() string
+	Type() string
+	Format() string
+	UpdatedTime() time.Time
+	Update(ctx context.Context) error
 	StartContext(ctx context.Context, startContext *HTTPStartContext) error
 	Metadata() RuleSetMetadata
 	ExtractIPSet() []*netipx.IPSet

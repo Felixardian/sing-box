@@ -2,7 +2,9 @@ package openconnect
 
 import (
 	"context"
+	"net"
 	"net/netip"
+	"os"
 	"sync"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -33,7 +35,9 @@ type DNSTransport struct {
 	acceptDefaultResolvers bool
 	acceptSearchDomain     bool
 	endpointManager        adapter.EndpointManager
+	endpoint               *Endpoint
 	dialer                 N.Dialer
+	policyAccess           sync.Mutex
 	access                 sync.RWMutex
 	closed                 bool
 	routes                 []openConnectDNSRoute
@@ -104,6 +108,7 @@ func (t *DNSTransport) Start(stage adapter.StartStage, scope *adapter.Scope) err
 		openConnectEndpoint.dnsTransportAccess.Unlock()
 		return nil
 	})
+	t.endpoint = openConnectEndpoint
 	t.dialer = openConnectEndpoint
 	state := openConnectEndpoint.state.Load()
 	if state.started && state.tunnelConfigured && openConnectEndpoint.client.Ready() {
@@ -113,7 +118,7 @@ func (t *DNSTransport) Start(stage adapter.StartStage, scope *adapter.Scope) err
 	return nil
 }
 
-func (t *DNSTransport) updateConfiguration(configuration openconnecttransport.Configuration) {
+func (t *DNSTransport) updateConfiguration(configuration openconnecttransport.Configuration) error {
 	resolverByAddress := make(map[netip.Addr]adapter.DNSTransport)
 	var serverAddresses []netip.Addr
 	resolverFor := func(address netip.Addr) adapter.DNSTransport {
@@ -206,14 +211,14 @@ func (t *DNSTransport) updateConfiguration(configuration openconnecttransport.Co
 		if err != nil {
 			resolverScope.Close()
 			t.logger.Error(E.Cause(err, "start DNS resolver"))
-			return
+			return E.Cause(err, "start DNS resolver")
 		}
 	}
 	t.access.Lock()
 	if t.closed {
 		t.access.Unlock()
 		resolverScope.Close()
-		return
+		return net.ErrClosed
 	}
 	oldResolverScope := t.resolverScope
 	t.routes = routes
@@ -222,6 +227,7 @@ func (t *DNSTransport) updateConfiguration(configuration openconnecttransport.Co
 	t.defaultResolvers = defaultResolvers
 	t.resolverScope = resolverScope
 	t.access.Unlock()
+	t.syncKeepIdleConnections()
 	if oldResolverScope != nil {
 		oldResolverScope.Close()
 	}
@@ -230,6 +236,7 @@ func (t *DNSTransport) updateConfiguration(configuration openconnecttransport.Co
 	} else {
 		t.logger.Info("cleared DNS configuration")
 	}
+	return nil
 }
 
 func (t *DNSTransport) References() ([]string, []string) {
@@ -242,6 +249,23 @@ func (t *DNSTransport) Reset() {
 	t.access.RUnlock()
 	for _, resolver := range resolvers {
 		resolver.Reset()
+	}
+}
+
+func (t *DNSTransport) syncKeepIdleConnections() {
+	t.policyAccess.Lock()
+	defer t.policyAccess.Unlock()
+	if t.endpoint == nil || !t.endpoint.onDemand {
+		return
+	}
+	keep := t.endpoint.onDemandCtrl.KeepIdle()
+	t.access.RLock()
+	resolvers := t.collectResolversLocked()
+	t.access.RUnlock()
+	for _, resolver := range resolvers {
+		if keeper, ok := resolver.(adapter.IdleConnectionKeeper); ok {
+			keeper.SetKeepIdleConnections(keep)
+		}
 	}
 }
 
@@ -275,6 +299,56 @@ func (t *DNSTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.M
 }
 
 func (t *DNSTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
+	if len(message.Question) != 1 {
+		callback(nil, os.ErrInvalid)
+		return
+	}
+	if t.endpoint != nil && t.endpoint.onDemand {
+		release, ok := t.endpoint.onDemandCtrl.TryAcquire()
+		if !ok || !t.endpoint.readyForDNS() || !t.endpoint.client.Ready() {
+			go func() {
+				if !ok {
+					var acquireErr error
+					release, acquireErr = t.endpoint.onDemandCtrl.Acquire(ctx)
+					if acquireErr != nil {
+						callback(nil, acquireErr)
+						return
+					}
+				}
+				if !t.endpoint.readyForDNS() || !t.endpoint.client.Ready() {
+					if err := t.endpoint.waitReadyForDNS(ctx); err != nil {
+						release()
+						callback(nil, err)
+						return
+					}
+				}
+				t.exchangeReadyAsync(ctx, message, func(response *mDNS.Msg, err error) {
+					release()
+					callback(response, err)
+				})
+			}()
+			return
+		}
+		t.exchangeReadyAsync(ctx, message, func(response *mDNS.Msg, err error) {
+			release()
+			callback(response, err)
+		})
+		return
+	}
+	if t.endpoint != nil && (!t.endpoint.readyForDNS() || !t.endpoint.client.Ready()) {
+		go func() {
+			if err := t.endpoint.waitReadyForDNS(ctx); err != nil {
+				callback(nil, err)
+				return
+			}
+			t.exchangeReadyAsync(ctx, message, callback)
+		}()
+		return
+	}
+	t.exchangeReadyAsync(ctx, message, callback)
+}
+
+func (t *DNSTransport) exchangeReadyAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
 	var searchDomains []string
 	if t.acceptSearchDomain {
 		searchDomains = t.SearchDomains()

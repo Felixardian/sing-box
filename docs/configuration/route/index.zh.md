@@ -126,6 +126,11 @@ icon: material/alert-decagram
 
 当存在 `process_name`、`process_path` 或 `process_path_regex` 规则时，进程路径搜索会自动启用。
 
+Android 命令行模式优先通过 socket UID 识别应用包名。仅为日志或包名/用户规则进行查询时，
+不会为已识别的应用强制扫描进程文件描述符；可执行文件路径可能为空。
+`process_name`、`process_path` 和 `process_path_regex` 规则在需要匹配路径时仍会查询完整路径。
+无法映射包名的原生进程使用短期缓存补充路径信息。
+
 #### find_neighbor
 
 !!! question "自 sing-box 1.14.0 起"
@@ -154,7 +159,7 @@ icon: material/alert-decagram
 
 !!! question "自 sing-box 1.14.0 起"
 
-远程规则集使用的默认 [HTTP 客户端](/zh/configuration/shared/http-client/) 的标签。
+资源下载使用的默认 [HTTP 客户端](/zh/configuration/shared/http-client/) 的标签。
 
 如果为空且 `http_clients` 已定义，将使用第一个 HTTP 客户端。
 
