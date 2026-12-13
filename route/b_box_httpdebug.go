@@ -177,6 +177,9 @@ func peekHTTPDebug(ctx context.Context, metadata *adapter.InboundContext, conn n
 		buffer.Release()
 		buffer = grown
 	}
+	if err == nil && metadata.Domain == "" {
+		metadata.Domain = metadata.SniffHost
+	}
 	if !buffer.IsEmpty() {
 		return newDebugCachedConn(conn, buffer), err
 	}
