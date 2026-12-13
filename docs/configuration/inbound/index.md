@@ -27,6 +27,7 @@
 | `naive`       | [Naive](./naive/)             | :material-close: |
 | `hysteria`    | [Hysteria](./hysteria/)       | :material-close: |
 | `shadowtls`   | [ShadowTLS](./shadowtls/)     | TCP              |
+| `cns`         | [CNS](./cns/)                 | TCP              |
 | `tuic`        | [TUIC](./tuic/)               | :material-close: |
 | `hysteria2`   | [Hysteria2](./hysteria2/)     | :material-close: |
 | `vless`       | [VLESS](./vless/)             | TCP              |

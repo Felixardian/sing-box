@@ -29,6 +29,7 @@
 | `hysteria`     | [Hysteria](./hysteria/)         |
 | `vless`        | [VLESS](./vless/)               |
 | `shadowtls`    | [ShadowTLS](./shadowtls/)       |
+| `cns`          | [CNS](./cns/)                   |
 | `tuic`         | [TUIC](./tuic/)                 |
 | `hysteria2`    | [Hysteria2](./hysteria2/)       |
 | `anytls`       | [AnyTLS](./anytls/)             |
