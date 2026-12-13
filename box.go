@@ -820,6 +820,10 @@ func (s *Box) Endpoint() adapter.EndpointManager {
 	return s.endpoint
 }
 
+func (s *Box) Provider() adapter.ProviderManager {
+	return s.provider
+}
+
 func (s *Box) CreatedAt() time.Time {
 	return s.createdAt
 }
