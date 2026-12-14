@@ -30,8 +30,22 @@ type LocalFileProvider interface {
 	ReloadFileIfChanged()
 }
 
+// ProviderPostUpdateCallback is an optional provider capability: post
+// callbacks run after the regular update callbacks (the groups applying the
+// new member list), so observers such as the daemon groups stream always
+// read state that already includes the provider update, regardless of
+// registration order.
+type ProviderPostUpdateCallback interface {
+	RegisterPostCallback(callback ProviderUpdateCallback) *list.Element[ProviderUpdateCallback]
+	UnregisterPostCallback(element *list.Element[ProviderUpdateCallback])
+}
+
 type ProviderSubscriptionInfo interface {
-	SubscriptionInfo() SubscriptionInfo
+	// SubscriptionInfo returns the subscription usage and whether the
+	// provider actually reported any (subscription-userinfo header or
+	// equivalent). The boolean is false when no usage data was ever
+	// received, so callers must not render the zero values as real usage.
+	SubscriptionInfo() (SubscriptionInfo, bool)
 }
 
 type ProviderRegistry interface {

@@ -38,8 +38,8 @@ import (
 const APIVersion = 7
 
 const (
-	urlTestPushMinInterval = 250 * time.Millisecond
-	notificationQueueSize  = 16
+	groupsPushMinInterval = 250 * time.Millisecond
+	notificationQueueSize = 16
 )
 
 var _ StartedServiceServer = (*StartedService)(nil)
@@ -70,12 +70,17 @@ type StartedService struct {
 	logObserver             *observable.Observer[*log.Entry]
 	instance                *Instance
 	startedAt               time.Time
-	urlTestSubscriber       *observable.Subscriber[struct{}]
-	urlTestObserver         *observable.Observer[struct{}]
-	clashModeSubscriber     *observable.Subscriber[struct{}]
-	clashModeObserver       *observable.Observer[struct{}]
-	notificationSubscriber  *observable.Subscriber[*NotificationEvent]
-	notificationObserver    *observable.Observer[*NotificationEvent]
+	// groupsSubscriber wakes SubscribeGroups/SubscribeOutbounds. It is fed
+	// by URL-test history updates and by provider member updates (see
+	// watchProviderUpdates). The buffer of 1 coalesces bursts: Emit never
+	// blocks and drops notifications while one is already pending, and the
+	// subscribers additionally throttle pushes.
+	groupsSubscriber       *observable.Subscriber[struct{}]
+	groupsObserver         *observable.Observer[struct{}]
+	clashModeSubscriber    *observable.Subscriber[struct{}]
+	clashModeObserver      *observable.Observer[struct{}]
+	notificationSubscriber *observable.Subscriber[*NotificationEvent]
+	notificationObserver   *observable.Observer[*NotificationEvent]
 }
 
 type ServiceOptions struct {
@@ -112,13 +117,13 @@ func NewStartedService(options ServiceOptions) *StartedService {
 		serviceStatus:           &ServiceStatus{Status: ServiceStatus_IDLE},
 		serviceStatusSubscriber: observable.NewSubscriber[*ServiceStatus](4),
 		logSubscriber:           observable.NewSubscriber[*log.Entry](128),
-		urlTestSubscriber:       observable.NewSubscriber[struct{}](1),
+		groupsSubscriber:        observable.NewSubscriber[struct{}](1),
 		clashModeSubscriber:     observable.NewSubscriber[struct{}](1),
 		notificationSubscriber:  observable.NewSubscriber[*NotificationEvent](notificationQueueSize),
 	}
 	s.serviceStatusObserver = observable.NewObserver(s.serviceStatusSubscriber, 2)
 	s.logObserver = observable.NewObserver(s.logSubscriber, 64)
-	s.urlTestObserver = observable.NewObserver(s.urlTestSubscriber, 1)
+	s.groupsObserver = observable.NewObserver(s.groupsSubscriber, 1)
 	s.clashModeObserver = observable.NewObserver(s.clashModeSubscriber, 1)
 	s.notificationObserver = observable.NewObserver(s.notificationSubscriber, notificationQueueSize)
 	return s
@@ -284,10 +289,12 @@ func (s *StartedService) StartOrReloadService(ctx context.Context, profileConten
 		s.serviceAccess.Unlock()
 		return err
 	}
-	instance.urlTestHistoryStorage.AddUpdateHook(s.urlTestSubscriber)
+	instance.urlTestHistoryStorage.AddUpdateHook(s.groupsSubscriber)
 	if instance.clashMode != nil {
 		instance.clashMode.AddUpdateHook(s.clashModeSubscriber)
 	}
+	// Register before Start so the providers' initial load also pushes.
+	s.watchProviderUpdates(instance)
 	s.serviceAccess.Lock()
 	s.instance = instance
 	s.serviceAccess.Unlock()
@@ -322,7 +329,7 @@ func (s *StartedService) Close() {
 	s.serviceAccess.Unlock()
 	s.serviceStatusSubscriber.Close()
 	s.logSubscriber.Close()
-	s.urlTestSubscriber.Close()
+	s.groupsSubscriber.Close()
 	s.clashModeSubscriber.Close()
 	s.notificationSubscriber.Close()
 }
@@ -514,16 +521,47 @@ func (s *StartedService) readStatus() *Status {
 	return &status
 }
 
+// watchProviderUpdates pushes group/outbound state whenever a provider
+// finishes loading or updating its members. Without it, SubscribeGroups was
+// only woken by URL-test history and service status changes, so with a pure
+// selector binding and health checks disabled, provider nodes could stay
+// invisible until some unrelated event. Post callbacks run after the groups
+// have applied the new member list, so the pushed state already contains
+// the new nodes. Emit is non-blocking and coalescing (buffer 1), so a burst
+// of provider updates cannot stall the provider or flood subscribers.
+func (s *StartedService) watchProviderUpdates(instance *Instance) {
+	if instance.providerManager == nil {
+		return
+	}
+	for _, provider := range instance.providerManager.Providers() {
+		notify := func(string) error {
+			s.groupsSubscriber.Emit(struct{}{})
+			return nil
+		}
+		if postProvider, ok := provider.(adapter.ProviderPostUpdateCallback); ok {
+			element := postProvider.RegisterPostCallback(notify)
+			instance.providerCallbackCleanups = append(instance.providerCallbackCleanups, func() {
+				postProvider.UnregisterPostCallback(element)
+			})
+		} else {
+			element := provider.RegisterCallback(notify)
+			instance.providerCallbackCleanups = append(instance.providerCallbackCleanups, func() {
+				provider.UnregisterCallback(element)
+			})
+		}
+	}
+}
+
 func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.ServerStreamingServer[Groups]) error {
 	err := s.waitForStarted(server.Context())
 	if err != nil {
 		return err
 	}
-	subscription, done, err := s.urlTestObserver.Subscribe()
+	subscription, done, err := s.groupsObserver.Subscribe()
 	if err != nil {
 		return err
 	}
-	defer s.urlTestObserver.UnSubscribe(subscription)
+	defer s.groupsObserver.UnSubscribe(subscription)
 	statusSubscription, statusDone, err := s.serviceStatusObserver.Subscribe()
 	if err != nil {
 		return err
@@ -556,7 +594,7 @@ func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.Serve
 		case <-statusDone:
 			return nil
 		}
-		throttleDelay := urlTestPushMinInterval - time.Since(lastSendTime)
+		throttleDelay := groupsPushMinInterval - time.Since(lastSendTime)
 		if throttleDelay <= 0 {
 			continue
 		}
@@ -1162,11 +1200,11 @@ func (s *StartedService) SubscribeOutbounds(_ *emptypb.Empty, server grpc.Server
 	if err != nil {
 		return err
 	}
-	subscription, done, err := s.urlTestObserver.Subscribe()
+	subscription, done, err := s.groupsObserver.Subscribe()
 	if err != nil {
 		return err
 	}
-	defer s.urlTestObserver.UnSubscribe(subscription)
+	defer s.groupsObserver.UnSubscribe(subscription)
 	statusSubscription, statusDone, err := s.serviceStatusObserver.Subscribe()
 	if err != nil {
 		return err
@@ -1221,7 +1259,7 @@ func (s *StartedService) SubscribeOutbounds(_ *emptypb.Empty, server grpc.Server
 		case <-statusDone:
 			return nil
 		}
-		throttleDelay := urlTestPushMinInterval - time.Since(lastSendTime)
+		throttleDelay := groupsPushMinInterval - time.Since(lastSendTime)
 		if throttleDelay <= 0 {
 			continue
 		}

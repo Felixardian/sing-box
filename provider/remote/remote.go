@@ -41,15 +41,15 @@ var _ adapter.Provider = (*ProviderRemote)(nil)
 
 type ProviderRemote struct {
 	provider.Adapter
-	ctx              context.Context
-	fetchAccess      sync.Mutex
-	workers          sync.WaitGroup
-	cancel           context.CancelFunc
-	logger           log.ContextLogger
-	outbound         adapter.OutboundManager
-	provider         adapter.ProviderManager
-	cacheFile        adapter.CacheFile
-	httpClient       *http.Client
+	ctx                 context.Context
+	fetchAccess         sync.Mutex
+	workers             sync.WaitGroup
+	cancel              context.CancelFunc
+	logger              log.ContextLogger
+	outbound            adapter.OutboundManager
+	provider            adapter.ProviderManager
+	cacheFile           adapter.CacheFile
+	httpClient          *http.Client
 	hash                hash.HashType
 	infoMu              sync.RWMutex
 	lastEtag            string
@@ -58,7 +58,7 @@ type ProviderRemote struct {
 	hasSubscriptionInfo bool
 	subscriptionInfo    adapter.SubscriptionInfo
 	ticker              *time.Ticker
-	updating         atomic.Bool
+	updating            atomic.Bool
 
 	httpClientOptions *option.HTTPClientOptions
 	downloadDetour    string
@@ -114,13 +114,7 @@ func NewProviderRemote(ctx context.Context, router adapter.Router, logFactory lo
 			return nil, E.Cause(err, "check provider initial_path")
 		}
 	}
-	updateInterval := time.Duration(options.UpdateInterval)
-	if updateInterval <= 0 {
-		updateInterval = 24 * time.Hour
-	}
-	if updateInterval < time.Hour {
-		updateInterval = time.Hour
-	}
+	updateInterval := normalizeUpdateInterval(time.Duration(options.UpdateInterval))
 	if options.UserAgent != "" && options.HTTPClient != nil && !options.HTTPClient.IsEmpty() {
 		return nil, E.New("user_agent conflicts with http_client: configure User-Agent via http_client.headers instead")
 	}
@@ -163,6 +157,28 @@ func NewProviderRemote(ctx context.Context, router adapter.Router, logFactory lo
 	}, nil
 }
 
+// normalizeUpdateInterval resolves the update_interval option:
+//   - negative (e.g. "-1s"): automatic updates are disabled; the provider
+//     still loads once at start and can be refreshed manually via Update.
+//   - zero/omitted: the historical default of 24h.
+//   - positive below 1h: clamped to 1h.
+func normalizeUpdateInterval(updateInterval time.Duration) time.Duration {
+	if updateInterval < 0 {
+		return updateInterval
+	}
+	if updateInterval == 0 {
+		return 24 * time.Hour
+	}
+	if updateInterval < time.Hour {
+		return time.Hour
+	}
+	return updateInterval
+}
+
+func (s *ProviderRemote) autoUpdateEnabled() bool {
+	return s.updateInterval > 0
+}
+
 func (s *ProviderRemote) StartContext(ctx context.Context, startContext *adapter.HTTPStartContext) error {
 	s.cacheFile = service.FromContext[adapter.CacheFile](s.ctx)
 	if s.initialPath != "" && s.cacheFile == nil {
@@ -196,15 +212,19 @@ func (s *ProviderRemote) StartContext(ctx context.Context, startContext *adapter
 	if err := s.Adapter.Start(); err != nil {
 		return err
 	}
-	s.ticker = time.NewTicker(s.updateInterval)
-	s.workers.Add(1)
-	go func() { defer s.workers.Done(); s.loopUpdate() }()
+	if s.autoUpdateEnabled() {
+		s.ticker = time.NewTicker(s.updateInterval)
+		s.workers.Add(1)
+		go func() { defer s.workers.Done(); s.loopUpdate() }()
+	}
 	s.UpdateGroups()
 	return nil
 }
 
+// Update refreshes the provider immediately. It works whether or not
+// automatic updates are enabled.
 func (s *ProviderRemote) Update() error {
-	if s.ticker != nil {
+	if s.ticker != nil && s.autoUpdateEnabled() {
 		s.ticker.Reset(s.updateInterval)
 	}
 	return s.fetch(s.ctx, false)
@@ -216,10 +236,10 @@ func (s *ProviderRemote) UpdatedAt() time.Time {
 	return s.lastUpdated
 }
 
-func (s *ProviderRemote) SubscriptionInfo() adapter.SubscriptionInfo {
+func (s *ProviderRemote) SubscriptionInfo() (adapter.SubscriptionInfo, bool) {
 	s.infoMu.RLock()
 	defer s.infoMu.RUnlock()
-	return s.subscriptionInfo
+	return s.subscriptionInfo, s.hasSubscriptionInfo
 }
 
 func (s *ProviderRemote) Close() error {
@@ -331,6 +351,9 @@ func (s *ProviderRemote) fetch(ctx context.Context, isStart bool) error {
 			}
 		}
 		s.logger.Info("update outbound provider ", s.Tag(), ": not modified")
+		// Members are unchanged, but the update completed (and subscription
+		// info may have changed); notify observers so they can refresh.
+		s.UpdateGroups()
 		return nil
 	default:
 		return E.New("unexpected status: ", resp.Status)

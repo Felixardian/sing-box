@@ -60,7 +60,9 @@ func providerInfo(server *Server, p adapter.Provider) *badjson.JSONObject {
 	info.Put("proxies", proxies)
 	info.Put("updatedAt", p.UpdatedAt())
 	if p, ok := p.(adapter.ProviderSubscriptionInfo); ok {
-		info.Put("subscriptionInfo", p.SubscriptionInfo())
+		if subInfo, hasSubInfo := p.SubscriptionInfo(); hasSubInfo {
+			info.Put("subscriptionInfo", subInfo)
+		}
 	}
 	return &info
 }

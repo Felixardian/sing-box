@@ -38,7 +38,11 @@ type Instance struct {
 	outboundManager       adapter.OutboundManager
 	inboundManager        adapter.InboundManager
 	endpointManager       adapter.EndpointManager
-	logFactory            log.Factory
+	providerManager       adapter.ProviderManager
+	// providerCallbackCleanups unregister the daemon's provider update
+	// callbacks (see StartedService.watchProviderUpdates) on Close.
+	providerCallbackCleanups []func()
+	logFactory               log.Factory
 }
 
 func (s *StartedService) CheckConfig(ctx context.Context, configContent string) error {
@@ -146,6 +150,7 @@ func (s *StartedService) newInstance(ctx context.Context, profileContent string,
 	i.outboundManager = service.FromContext[adapter.OutboundManager](ctx)
 	i.inboundManager = service.FromContext[adapter.InboundManager](ctx)
 	i.endpointManager = service.FromContext[adapter.EndpointManager](ctx)
+	i.providerManager = service.FromContext[adapter.ProviderManager](ctx)
 	i.logFactory = boxInstance.LogFactory()
 	log.SetStdLogger(boxInstance.LogFactory().Logger())
 	return i, nil
@@ -163,6 +168,7 @@ func attachInstance(ctx context.Context) *Instance {
 		outboundManager:       service.FromContext[adapter.OutboundManager](ctx),
 		inboundManager:        service.FromContext[adapter.InboundManager](ctx),
 		endpointManager:       service.FromContext[adapter.EndpointManager](ctx),
+		providerManager:       service.FromContext[adapter.ProviderManager](ctx),
 		logFactory:            service.FromContext[log.Factory](ctx),
 	}
 }
@@ -172,6 +178,10 @@ func (i *Instance) Start() error {
 }
 
 func (i *Instance) Close() error {
+	for _, cleanup := range i.providerCallbackCleanups {
+		cleanup()
+	}
+	i.providerCallbackCleanups = nil
 	i.cancel()
 	if i.pauseCallback != nil {
 		i.pauseManager.UnregisterCallback(i.pauseCallback)

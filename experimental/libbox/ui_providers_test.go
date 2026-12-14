@@ -11,7 +11,8 @@ import (
 )
 
 type uiProviderStub struct {
-	updatedAt time.Time
+	updatedAt  time.Time
+	hasSubInfo bool
 }
 
 func (s *uiProviderStub) Type() string { return "remote" }
@@ -29,13 +30,13 @@ func (s *uiProviderStub) RegisterCallback(adapter.ProviderUpdateCallback) *list.
 }
 func (s *uiProviderStub) UnregisterCallback(*list.Element[adapter.ProviderUpdateCallback]) {}
 func (s *uiProviderStub) Update() error                                                    { return nil }
-func (s *uiProviderStub) SubscriptionInfo() adapter.SubscriptionInfo {
-	return adapter.SubscriptionInfo{Upload: 1, Download: 2, Total: 3, Expire: 4}
+func (s *uiProviderStub) SubscriptionInfo() (adapter.SubscriptionInfo, bool) {
+	return adapter.SubscriptionInfo{Upload: 1, Download: 2, Total: 3, Expire: 4}, s.hasSubInfo
 }
 
 func TestUIProviderInfoOf(t *testing.T) {
 	updatedAt := time.UnixMilli(1700000000000)
-	info := uiProviderInfoOf(&uiProviderStub{updatedAt: updatedAt})
+	info := uiProviderInfoOf(&uiProviderStub{updatedAt: updatedAt, hasSubInfo: true})
 	if info.Tag != "airport" || info.Type != "remote" || info.NodeCount != 2 {
 		t.Fatalf("unexpected info: %+v", info)
 	}
@@ -44,6 +45,12 @@ func TestUIProviderInfoOf(t *testing.T) {
 	}
 	if info.Upload != 1 || info.Download != 2 || info.Total != 3 || info.Expire != 4 {
 		t.Fatalf("unexpected subscription info: %+v", info)
+	}
+	// Without subscription-userinfo data the flag must stay false and the
+	// zero values must not be presented as real usage.
+	noInfo := uiProviderInfoOf(&uiProviderStub{updatedAt: updatedAt})
+	if noInfo.HasSubInfo || noInfo.Upload != 0 || noInfo.Download != 0 || noInfo.Total != 0 || noInfo.Expire != 0 {
+		t.Fatalf("unexpected info without subscription data: %+v", noInfo)
 	}
 }
 

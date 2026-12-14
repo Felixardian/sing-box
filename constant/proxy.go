@@ -115,6 +115,8 @@ func ProxyDisplayName(proxyType string) string {
 		return "Hysteria2"
 	case TypeAnyTLS:
 		return "AnyTLS"
+	case TypeCNS:
+		return "CNS"
 	case TypeIKEv2Client:
 		return "IKEv2 Client"
 	case TypeIKEv2Server:

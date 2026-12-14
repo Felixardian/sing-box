@@ -3,6 +3,7 @@ package cns
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	TC "github.com/sagernet/sing-box/transport/cns"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/common/json/badoption"
+	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -222,5 +225,106 @@ func TestUDPDomainResolution(t *testing.T) {
 	}
 	if err = <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestIsNonLoopbackListen(t *testing.T) {
+	addr := func(s string) *badoption.Addr {
+		a := badoption.Addr(netip.MustParseAddr(s))
+		return &a
+	}
+	if isNonLoopbackListen(nil) {
+		t.Fatal("nil listen (loopback default) reported non-loopback")
+	}
+	for _, loopback := range []string{"127.0.0.1", "127.0.0.53", "::1"} {
+		if isNonLoopbackListen(addr(loopback)) {
+			t.Fatalf("%s reported non-loopback", loopback)
+		}
+	}
+	for _, exposed := range []string{"0.0.0.0", "::", "192.168.1.10", "2001:db8::1"} {
+		if !isNonLoopbackListen(addr(exposed)) {
+			t.Fatalf("%s not reported non-loopback", exposed)
+		}
+	}
+}
+
+type warnCaptureLogger struct {
+	logger.ContextLogger
+	warnings []string
+}
+
+func (l *warnCaptureLogger) Warn(args ...any) {
+	l.warnings = append(l.warnings, fmt.Sprint(args...))
+}
+
+func TestInboundWarnsOnNonLoopbackListen(t *testing.T) {
+	for _, tc := range []struct {
+		listen   string
+		wantWarn bool
+	}{
+		{"127.0.0.1", false},
+		{"0.0.0.0", true},
+	} {
+		capture := &warnCaptureLogger{ContextLogger: log.NewNOPFactory().Logger()}
+		listenAddr := badoption.Addr(netip.MustParseAddr(tc.listen))
+		inboundIface, err := NewInbound(context.Background(), nil, capture, "in", option.CNSInboundOptions{
+			ListenOptions: option.ListenOptions{Listen: &listenAddr, ListenPort: 0},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := adapter.NewScope(context.Background(), capture)
+		if err = inboundIface.Start(adapter.StartStateStart, scope); err != nil {
+			t.Fatal(err)
+		}
+		_ = scope.Close()
+		found := false
+		for _, warning := range capture.warnings {
+			if strings.Contains(warning, "non-loopback") && strings.Contains(warning, "no authentication") {
+				found = true
+			}
+		}
+		if found != tc.wantWarn {
+			t.Fatalf("listen %s: warning found=%v, want %v (warnings=%v)", tc.listen, found, tc.wantWarn, capture.warnings)
+		}
+	}
+}
+
+func TestOutboundHandshakeTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	// Accept and stay silent: without a handshake timeout this hangs until
+	// the caller's context is cancelled.
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}()
+	client := &Outbound{
+		dialer:           N.SystemDialer,
+		server:           M.SocksaddrFromNet(ln.Addr()),
+		key:              defaultKey,
+		flag:             defaultFlag,
+		password:         "secret",
+		handshakeTimeout: 100 * time.Millisecond,
+	}
+	start := time.Now()
+	_, err = client.handshake(context.Background(), M.ParseSocksaddr("example.com:443"), false)
+	if err == nil {
+		t.Fatal("handshake against silent server succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("handshake took %v, want bounded by timeout", elapsed)
+	}
+	if !strings.Contains(err.Error(), "deadline") && !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("handshake error does not mention timeout: %v", err)
 	}
 }

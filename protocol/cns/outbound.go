@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -36,6 +37,9 @@ type Outbound struct {
 	server              M.Socksaddr
 	key, password, flag string
 	headers             http.Header
+	// handshakeTimeout bounds dialing plus the handshake exchange; zero
+	// means C.TCPTimeout.
+	handshakeTimeout time.Duration
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.CNSOutboundOptions) (adapter.Outbound, error) {
@@ -76,6 +80,15 @@ func (o *Outbound) handshake(ctx context.Context, destination M.Socksaddr, udp b
 	if err != nil {
 		return nil, err
 	}
+	// Bound the whole handshake (dial + request + response) even when the
+	// caller's context has no deadline, so a silent server cannot hang the
+	// connection forever.
+	timeout := o.handshakeTimeout
+	if timeout <= 0 {
+		timeout = C.TCPTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	conn, err := o.dialer.DialContext(ctx, N.NetworkTCP, o.server)
 	if err != nil {
 		return nil, err
@@ -84,12 +97,18 @@ func (o *Outbound) handshake(ctx context.Context, destination M.Socksaddr, udp b
 	defer stop()
 	if err = writeFull(conn, []byte(request)); err != nil {
 		conn.Close()
+		if ctx.Err() != nil {
+			return nil, E.Cause(ctx.Err(), "CNS handshake")
+		}
 		return nil, E.Cause(err, "write CNS handshake")
 	}
 	reader := bufio.NewReaderSize(conn, maxHeaders)
 	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		conn.Close()
+		if ctx.Err() != nil {
+			return nil, E.Cause(ctx.Err(), "CNS handshake")
+		}
 		return nil, E.Cause(err, "read CNS handshake")
 	}
 	if response.StatusCode != http.StatusOK {

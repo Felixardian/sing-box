@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sagernet/sing/common/buf"
 	SBufio "github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/json/badoption"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -34,6 +36,7 @@ type Inbound struct {
 	router              adapter.ConnectionRouterEx
 	logger              logger.ContextLogger
 	listener            *listener.Listener
+	listen              *badoption.Addr
 	key, password, flag string
 	udpTimeout          time.Duration
 }
@@ -47,7 +50,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 	if timeout <= 0 {
 		timeout = C.UDPTimeout
 	}
-	i := &Inbound{Adapter: inbound.NewAdapter(C.TypeCNS, tag), router: router, logger: logger, key: key, password: options.Password, flag: flag, udpTimeout: timeout}
+	i := &Inbound{Adapter: inbound.NewAdapter(C.TypeCNS, tag), router: router, logger: logger, listen: options.Listen, key: key, password: options.Password, flag: flag, udpTimeout: timeout}
 	i.listener = listener.New(listener.Options{Context: ctx, Logger: logger, Network: []string{N.NetworkTCP}, Listen: options.ListenOptions, ConnectionHandler: i})
 	return i, nil
 }
@@ -60,7 +63,20 @@ func (i *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		return err
 	}
 	scope.Add(i.listener.Close)
+	if isNonLoopbackListen(i.listen) {
+		// CNS has no real authentication: the UDP handshake carries no
+		// destination or credential check at all, and TCP targets are only
+		// XOR-obfuscated with the password. Anyone who can reach a
+		// non-loopback listen address can use this inbound as an open proxy.
+		i.logger.Warn("CNS inbound [", i.Tag(), "] is listening on non-loopback address ", netip.Addr(*i.listen), ": CNS provides no authentication (UDP handshake is unauthenticated, TCP is only weak XOR obfuscation), so anyone who can reach this address can use it as an open proxy")
+	}
 	return nil
+}
+
+// isNonLoopbackListen reports whether an explicit listen address is not a
+// loopback address. A nil address uses the listener default (127.0.0.1).
+func isNonLoopbackListen(listen *badoption.Addr) bool {
+	return listen != nil && !netip.Addr(*listen).IsLoopback()
 }
 
 func (i *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {

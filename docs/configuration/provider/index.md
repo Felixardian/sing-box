@@ -202,4 +202,4 @@ Tag of the outbound used to download from the provider.
 
 #### update_interval
 
-Update interval. The minimum value is `1h`, the default value is `24h`.
+Update interval. The minimum value is `1h`, the default value is `24h` when omitted or `0`. A negative value (for example `"-1s"`) disables automatic updates: the provider still loads once at startup and can be refreshed manually, but no periodic update is scheduled.

@@ -332,7 +332,7 @@ func TestProviderRemoteNotModifiedUpdatesPathAndHashTogether(t *testing.T) {
 	require.NoError(t, p.fetch(ctx, true))
 	// 2. 304 with updated subscription-userinfo.
 	require.NoError(t, p.fetch(ctx, false))
-	require.Equal(t, int64(50), p.SubscriptionInfo().Upload)
+	require.Equal(t, int64(50), subscriptionUpload(p))
 
 	// Restart & reload from disk + cache must validate hash cleanly.
 	ctxReload1, _, _ := newTestRemoteProviderEnv(t, cache)
@@ -346,12 +346,12 @@ func TestProviderRemoteNotModifiedUpdatesPathAndHashTogether(t *testing.T) {
 	loaded, err := pReload1.loadCacheFile()
 	require.NoError(t, err)
 	require.True(t, loaded)
-	require.Equal(t, int64(50), pReload1.SubscriptionInfo().Upload)
+	require.Equal(t, int64(50), subscriptionUpload(pReload1))
 
 	// 3. 304 with omitted subscription-userinfo preserves prior subscription info.
 	pReload1.httpClient = server.Client()
 	require.NoError(t, pReload1.fetch(ctxReload1, false))
-	require.Equal(t, int64(50), pReload1.SubscriptionInfo().Upload)
+	require.Equal(t, int64(50), subscriptionUpload(pReload1))
 
 	// Restart & reload again must still validate hash cleanly and preserve subscription info.
 	ctxReload2, _, _ := newTestRemoteProviderEnv(t, cache)
@@ -365,7 +365,7 @@ func TestProviderRemoteNotModifiedUpdatesPathAndHashTogether(t *testing.T) {
 	loaded, err = pReload2.loadCacheFile()
 	require.NoError(t, err)
 	require.True(t, loaded)
-	require.Equal(t, int64(50), pReload2.SubscriptionInfo().Upload)
+	require.Equal(t, int64(50), subscriptionUpload(pReload2))
 }
 
 func TestProviderRemoteNotModifiedWithoutPathPreservesSubscriptionInfo(t *testing.T) {
@@ -393,7 +393,7 @@ func TestProviderRemoteNotModifiedWithoutPathPreservesSubscriptionInfo(t *testin
 	p1.httpClient = server.Client()
 	require.NoError(t, p1.fetch(ctx1, true))
 	require.NoError(t, p1.fetch(ctx1, false))
-	require.Equal(t, int64(7), p1.SubscriptionInfo().Upload)
+	require.Equal(t, int64(7), subscriptionUpload(p1))
 
 	ctx2, _, _ := newTestRemoteProviderEnv(t, cache)
 	p2Iface, err := NewProviderRemote(ctx2, nil, log.NewNOPFactory(), "sub", option.ProviderRemoteOptions{URL: server.URL})
@@ -403,7 +403,7 @@ func TestProviderRemoteNotModifiedWithoutPathPreservesSubscriptionInfo(t *testin
 	loaded, err := p2.loadCacheFile()
 	require.NoError(t, err)
 	require.True(t, loaded)
-	require.Equal(t, int64(7), p2.SubscriptionInfo().Upload)
+	require.Equal(t, int64(7), subscriptionUpload(p2))
 }
 
 func TestProviderRemoteLegacyProcessedCacheForcesUnconditionalRefresh(t *testing.T) {

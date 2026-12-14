@@ -35,12 +35,16 @@ func uiProviderInfoOf(provider adapter.Provider) uiProviderInfo {
 	}
 	_, info.CanUpdate = provider.(adapter.ProviderUpdater)
 	if subscription, ok := provider.(adapter.ProviderSubscriptionInfo); ok {
-		subInfo := subscription.SubscriptionInfo()
-		info.Upload = subInfo.Upload
-		info.Download = subInfo.Download
-		info.Total = subInfo.Total
-		info.Expire = subInfo.Expire
-		info.HasSubInfo = true
+		// Only claim subscription info when the provider actually received
+		// subscription-userinfo data; otherwise the app would render the
+		// zero values as real usage.
+		if subInfo, hasSubInfo := subscription.SubscriptionInfo(); hasSubInfo {
+			info.Upload = subInfo.Upload
+			info.Download = subInfo.Download
+			info.Total = subInfo.Total
+			info.Expire = subInfo.Expire
+			info.HasSubInfo = true
+		}
 	}
 	return info
 }

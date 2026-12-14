@@ -42,6 +42,7 @@ type Adapter struct {
 	history          *urltest.HistoryStorage
 	callbackAccess   sync.Mutex
 	callbacks        list.List[adapter.ProviderUpdateCallback]
+	postCallbacks    list.List[adapter.ProviderUpdateCallback]
 
 	link     string
 	enabled  bool
@@ -165,10 +166,31 @@ func (a *Adapter) UnregisterCallback(element *list.Element[adapter.ProviderUpdat
 	a.callbacks.Remove(element)
 }
 
+func (a *Adapter) RegisterPostCallback(callback adapter.ProviderUpdateCallback) *list.Element[adapter.ProviderUpdateCallback] {
+	a.callbackAccess.Lock()
+	defer a.callbackAccess.Unlock()
+	return a.postCallbacks.PushBack(callback)
+}
+
+func (a *Adapter) UnregisterPostCallback(element *list.Element[adapter.ProviderUpdateCallback]) {
+	a.callbackAccess.Lock()
+	defer a.callbackAccess.Unlock()
+	a.postCallbacks.Remove(element)
+}
+
+// UpdateGroups notifies subscribers that the provider member list changed.
+// Regular callbacks (groups applying the new members) run first, then post
+// callbacks (observers publishing group state), so a post callback never
+// observes a group that has not applied this update yet. Callbacks are
+// snapshotted under the lock and invoked without it, so a callback may
+// register or unregister callbacks without deadlocking.
 func (a *Adapter) UpdateGroups() {
 	a.callbackAccess.Lock()
-	callbacks := make([]adapter.ProviderUpdateCallback, 0, a.callbacks.Len())
+	callbacks := make([]adapter.ProviderUpdateCallback, 0, a.callbacks.Len()+a.postCallbacks.Len())
 	for element := a.callbacks.Front(); element != nil; element = element.Next() {
+		callbacks = append(callbacks, element.Value)
+	}
+	for element := a.postCallbacks.Front(); element != nil; element = element.Next() {
 		callbacks = append(callbacks, element.Value)
 	}
 	a.callbackAccess.Unlock()
