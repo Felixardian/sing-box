@@ -17,8 +17,13 @@ type uiProviderStub struct {
 
 func (s *uiProviderStub) Type() string { return "remote" }
 func (s *uiProviderStub) Tag() string  { return "airport" }
+type uiProviderNodeStub struct{ adapter.Outbound }
+
+func (n uiProviderNodeStub) Type() string { return "vless" }
+func (n uiProviderNodeStub) Tag() string  { return "airport/HK 01" }
+
 func (s *uiProviderStub) Outbounds() []adapter.Outbound {
-	return []adapter.Outbound{nil, nil}
+	return []adapter.Outbound{uiProviderNodeStub{}, nil}
 }
 func (s *uiProviderStub) Outbound(tag string) (adapter.Outbound, bool) { return nil, false }
 func (s *uiProviderStub) UpdatedAt() time.Time                         { return s.updatedAt }
@@ -42,6 +47,9 @@ func TestUIProviderInfoOf(t *testing.T) {
 	}
 	if info.UpdatedAt != updatedAt.UnixMilli() || !info.CanUpdate || !info.HasSubInfo {
 		t.Fatalf("unexpected status: %+v", info)
+	}
+	if len(info.Nodes) != 1 || info.Nodes[0].Tag != "airport/HK 01" || info.Nodes[0].Type != "vless" {
+		t.Fatalf("unexpected nodes: %+v", info.Nodes)
 	}
 	if info.Upload != 1 || info.Download != 2 || info.Total != 3 || info.Expire != 4 {
 		t.Fatalf("unexpected subscription info: %+v", info)

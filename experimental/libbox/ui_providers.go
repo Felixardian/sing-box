@@ -7,10 +7,16 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 )
 
+type uiProviderNode struct {
+	Tag  string `json:"tag"`
+	Type string `json:"type"`
+}
+
 type uiProviderInfo struct {
-	Tag        string `json:"tag"`
-	Type       string `json:"type"`
-	NodeCount  int    `json:"nodeCount"`
+	Tag        string           `json:"tag"`
+	Type       string           `json:"type"`
+	NodeCount  int              `json:"nodeCount"`
+	Nodes      []uiProviderNode `json:"nodes"`
 	UpdatedAt  int64  `json:"updatedAt"`
 	CanUpdate  bool   `json:"canUpdate"`
 	Upload     int64  `json:"upload,omitempty"`
@@ -25,10 +31,18 @@ type uiProvidersResult struct {
 }
 
 func uiProviderInfoOf(provider adapter.Provider) uiProviderInfo {
+	outbounds := provider.Outbounds()
 	info := uiProviderInfo{
 		Tag:       provider.Tag(),
 		Type:      provider.Type(),
-		NodeCount: len(provider.Outbounds()),
+		NodeCount: len(outbounds),
+		Nodes:     make([]uiProviderNode, 0, len(outbounds)),
+	}
+	for _, outbound := range outbounds {
+		if outbound == nil {
+			continue
+		}
+		info.Nodes = append(info.Nodes, uiProviderNode{Tag: outbound.Tag(), Type: outbound.Type()})
 	}
 	if updatedAt := provider.UpdatedAt(); !updatedAt.IsZero() {
 		info.UpdatedAt = updatedAt.UnixMilli()
