@@ -684,6 +684,26 @@ type urlTestBatch struct {
 	deleted  []string
 }
 
+// How often finished results are flushed to the history storage (and
+// thus pushed to the UI) while a batch is still running.
+var urlTestFlushInterval = 250 * time.Millisecond
+
+// flush publishes the results finished so far: successes are stored,
+// failures delete any stale delay, and observers are notified once per
+// flush instead of once per node.
+func (b *urlTestBatch) flush() {
+	b.access.Lock()
+	stored, deleted := b.stored, b.deleted
+	b.stored = make(map[string]*adapter.URLTestHistory)
+	b.deleted = nil
+	b.access.Unlock()
+	if len(stored) == 0 && len(deleted) == 0 {
+		return
+	}
+	b.history.UpdateURLTestHistory(stored, deleted)
+	b.history.NotifyUpdated()
+}
+
 func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
 	result := urlTestOutbounds(ctx, outboundManager, history, logger, outbounds, link, interval, force)
 	history.NotifyUpdated()
@@ -705,8 +725,24 @@ func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
 		stored:   make(map[string]*adapter.URLTestHistory),
 	}
 	testBatch.test(outbounds, link, interval, force)
+	// Publish each finished node while the rest are still testing, so
+	// the UI fills in delays one by one instead of all at the end.
+	flushDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(urlTestFlushInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-flushDone:
+				return
+			case <-ticker.C:
+				testBatch.flush()
+			}
+		}
+	}()
 	b.Wait()
-	history.UpdateURLTestHistory(testBatch.stored, testBatch.deleted)
+	close(flushDone)
+	testBatch.flush()
 	for _, outboundGroup := range testBatch.groups {
 		groupHistory := history.LoadURLTestHistory(RealTag(outboundGroup, N.NetworkTCP))
 		if groupHistory != nil {
