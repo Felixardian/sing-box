@@ -65,7 +65,7 @@ func New(options Options) (Factory, error) {
 		}
 		factory.SetLevel(logLevel)
 	} else {
-		factory.SetLevel(LevelTrace)
+		factory.SetLevel(LevelInfo)
 	}
 	return factory, nil
 }
