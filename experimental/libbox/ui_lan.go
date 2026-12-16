@@ -164,9 +164,9 @@ func SetUILANProxyEnabled(configContent string, enabled bool, initialPort int32)
 				return nil, fmt.Errorf("port %d is already used by this profile", initialPort)
 			}
 		}
-		tag := "b-box-lan"
+		tag := "sbr-lan"
 		for suffix := 2; tags[tag]; suffix++ {
-			tag = fmt.Sprintf("b-box-lan-%d", suffix)
+			tag = fmt.Sprintf("sbr-lan-%d", suffix)
 		}
 		listen := badoption.Addr(netip.IPv4Unspecified())
 		options.Inbounds = append(options.Inbounds, option.Inbound{

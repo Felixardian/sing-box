@@ -14,7 +14,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// RewriteConfig is the B-box experimental.http_rewrite profile extension.
+// RewriteConfig is the SBR experimental.http_rewrite profile extension.
 // It is deliberately separate from the device's private capture settings.
 // Resources may be embedded or loaded by the active service; validation never reads files,
 // downloads code, runs scripts, installs certificates or starts interception.

@@ -17,7 +17,7 @@ func TestProbeUIEndpointTCPTLSHTTPAndRouteReject(t *testing.T) {
 	}
 
 	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Server", "B-box-HTTP")
+		w.Header().Set("Server", "SBR-HTTP")
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -25,7 +25,7 @@ func TestProbeUIEndpointTCPTLSHTTPAndRouteReject(t *testing.T) {
 	defer httpSrv.Close()
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Server", "B-box-TLS")
+		w.Header().Set("Server", "SBR-TLS")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -79,7 +79,7 @@ func TestProbeUIEndpointTCPTLSHTTPAndRouteReject(t *testing.T) {
 	httpRes := run(uiEndpointProbeRequest{
 		Target: httpSrv.URL + "/health",
 	})
-	if !httpRes.Success || httpRes.Mode != "http" || httpRes.HTTPStatus != 200 || httpRes.HTTPServer != "B-box-HTTP" {
+	if !httpRes.Success || httpRes.Mode != "http" || httpRes.HTTPStatus != 200 || httpRes.HTTPServer != "SBR-HTTP" {
 		t.Fatalf("expected successful HTTP probe, got %+v", httpRes)
 	}
 
@@ -113,7 +113,7 @@ func TestProbeUIEndpointTCPTLSHTTPAndRouteReject(t *testing.T) {
 		Insecure: true,
 	})
 	if !httpsRes.Success || httpsRes.Mode != "https" || httpsRes.HTTPStatus != 201 ||
-		httpsRes.HTTPServer != "B-box-TLS" || httpsRes.ContentType != "application/json" ||
+		httpsRes.HTTPServer != "SBR-TLS" || httpsRes.ContentType != "application/json" ||
 		httpsRes.Certificate == nil {
 		t.Fatalf("expected successful HTTPS probe, got %+v", httpsRes)
 	}

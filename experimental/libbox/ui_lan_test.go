@@ -146,7 +146,7 @@ func TestUILANCreateAndDisableNativeMixedInbound(t *testing.T) {
 		t.Fatalf("new mixed inbound is rejected by the matching sing-box core: %v", err)
 	}
 	listeners := uiLANRead(t, created.Value)
-	if len(listeners) != 1 || listeners[0].Type != "mixed" || listeners[0].Tag != "b-box-lan" ||
+	if len(listeners) != 1 || listeners[0].Type != "mixed" || listeners[0].Tag != "sbr-lan" ||
 		listeners[0].Port != 2080 || !listeners[0].LAN {
 		t.Fatalf("created listener: %+v", listeners)
 	}
@@ -169,7 +169,7 @@ func TestUILANNewListenerConflictsAndValidation(t *testing.T) {
 			t.Fatalf("invalid initial port %d was accepted", port)
 		}
 	}
-	const profile = `{"inbounds":[{"type":"shadowsocks","tag":"b-box-lan","listen":"127.0.0.1","listen_port":2080,"method":"aes-128-gcm","password":"fixture-only"}]}`
+	const profile = `{"inbounds":[{"type":"shadowsocks","tag":"sbr-lan","listen":"127.0.0.1","listen_port":2080,"method":"aes-128-gcm","password":"fixture-only"}]}`
 	if _, err := SetUILANProxyEnabled(profile, true, 2080); err == nil {
 		t.Fatal("new mixed inbound conflicts with an existing inbound port")
 	}
@@ -178,7 +178,7 @@ func TestUILANNewListenerConflictsAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	listeners := uiLANRead(t, created.Value)
-	if len(listeners) != 1 || listeners[0].Tag != "b-box-lan-2" {
+	if len(listeners) != 1 || listeners[0].Tag != "sbr-lan-2" {
 		t.Fatalf("an existing tag must be preserved: %+v", listeners)
 	}
 	for _, invalid := range []string{

@@ -49,7 +49,7 @@ func (o ScriptsOptions) DescribeSchema(builder schema.Builder) (*schema.Node, er
 	return node, nil
 }
 
-// ModuleOptions stores a B-box JSON module beside the profile it extends.
+// ModuleOptions stores a SBR JSON module beside the profile it extends.
 // libbox expands enabled native contributions only while checking or starting
 // the profile. Modules cannot replace global profile settings.
 type ModuleOptions struct {

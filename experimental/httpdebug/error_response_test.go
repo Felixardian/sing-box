@@ -84,7 +84,7 @@ func TestLocalHTTPErrorsReturnedToHTTP1AndHTTP2(t *testing.T) {
 					wantProtocol = 2
 				}
 				if err != nil || response.StatusCode != test.status || response.ProtoMajor != wantProtocol ||
-					test.method != http.MethodHead && !strings.Contains(string(body), "B-box:") ||
+					test.method != http.MethodHead && !strings.Contains(string(body), "SBR:") ||
 					test.method == http.MethodHead && len(body) != 0 {
 					t.Fatalf("wrong client response: status=%d protocol=%s body=%q error=%v", response.StatusCode, response.Proto, body, err)
 				}

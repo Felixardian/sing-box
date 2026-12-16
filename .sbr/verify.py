@@ -1,7 +1,7 @@
 """Check that every dependency copy is its pinned module plus the recorded patch.
 
 Each copy is restored in a scratch directory by reversing its patch and
-removing the files B-box adds. The result must have the Go module hash (h1)
+removing the files SBR adds. The result must have the Go module hash (h1)
 that go.sum pins for that module version: upstream sing-box's go.sum for
 sing-tun and sing-vmess, sum.golang.org for regexp2 and goja.
 """
@@ -24,10 +24,10 @@ COPIES = (
      ("vless/vision_pointer_test.go", "vless/vision_pointer_utls_test.go")),
     ("regexp2", "github.com/dlclark/regexp2/v2", "v2.11.0",
      "h1:z5uRPHav+eTVpoffDSuUP2KPS4f1ONZaPDK73S8HA0w=", "regexp2-cancel.patch",
-     ("bbox_context.go",)),
+     ("sbr_context.go",)),
     ("goja", "github.com/dop251/goja", "v0.0.0-20261102223426-a177d211bf60",
      "h1:pCsZokXh1r8NmrvFz/7oQZ8plaiW2nkM7zH4m8jIpj4=", "goja-regexp-cancel.patch",
-     ("bbox_regexp_interrupt.go",)),
+     ("sbr_regexp_interrupt.go",)),
 )
 
 
@@ -68,8 +68,8 @@ def main():
             failures.append(f"{name}: {module}@{version} is {actual}, expected {expected}")
         if [module, version] not in requirements:
             failures.append(f"{name}: go.mod does not require {module} {version}")
-        if f"{module} => ./.b-box/{name}" not in go_mod:
-            failures.append(f"{name}: go.mod does not replace {module} with ./.b-box/{name}")
+        if f"{module} => ./.sbr/{name}" not in go_mod:
+            failures.append(f"{name}: go.mod does not replace {module} with ./.sbr/{name}")
         print(f"{name}: {module}@{version} {actual}")
     if failures:
         raise SystemExit("Dependency copies differ from their pinned modules:\n" + "\n".join(failures))

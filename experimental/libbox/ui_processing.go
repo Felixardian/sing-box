@@ -113,7 +113,7 @@ func (s *CommandServer) activateUIProcessing(prepared *httpdebug.PreparedProcess
 		if !destination.IsValid() || destination.Port == 0 {
 			return nil, errors.New("invalid script destination")
 		}
-		metadata := adapter.InboundContext{Inbound: "b-box-scripts", Network: "tcp", Source: M.ParseSocksaddr("127.0.0.1:0"), Destination: destination}
+		metadata := adapter.InboundContext{Inbound: "sbr-scripts", Network: "tcp", Source: M.ParseSocksaddr("127.0.0.1:0"), Destination: destination}
 		routeCtx := adapter.WithContext(httpdebug.WithoutProcessing(ctx), &metadata)
 		if policy := httpdebug.ScriptPolicy(ctx); policy != "" {
 			return routes.dial(routeCtx, func(ctx context.Context) (net.Conn, error) {

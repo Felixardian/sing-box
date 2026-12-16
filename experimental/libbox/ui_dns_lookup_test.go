@@ -49,7 +49,7 @@ func TestUIDNSLookupQueriesTransportsAndClearsCache(t *testing.T) {
 				case q.Name == "live.test." && q.Qtype == dns.TypeTXT:
 					resp.Answer = append(resp.Answer, &dns.TXT{
 						Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
-						Txt: []string{"v=bbox-test"},
+						Txt: []string{"v=sbr-test"},
 					})
 				case q.Name == "4.3.2.1.in-addr.arpa." && q.Qtype == dns.TypePTR:
 					resp.Answer = append(resp.Answer, &dns.PTR{
@@ -152,7 +152,7 @@ func TestUIDNSLookupQueriesTransportsAndClearsCache(t *testing.T) {
 
 	// 3. TXT & PTR (auto-reversing raw IPv4).
 	txt := query(uiDNSLookupRequest{Domain: "live.test", RecordType: "TXT"})
-	if len(txt.Answers) != 1 || txt.Answers[0].Type != "TXT" || txt.Answers[0].Value != `"v=bbox-test"` {
+	if len(txt.Answers) != 1 || txt.Answers[0].Type != "TXT" || txt.Answers[0].Value != `"v=sbr-test"` {
 		t.Fatalf("unexpected TXT result: %+v", txt)
 	}
 	ptr := query(uiDNSLookupRequest{Domain: "1.2.3.4", RecordType: "PTR"})

@@ -230,10 +230,10 @@ require (
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
 )
 
-replace github.com/sagernet/sing-tun => ./.b-box/sing-tun
+replace github.com/sagernet/sing-tun => ./.sbr/sing-tun
 
-replace github.com/sagernet/sing-vmess => ./.b-box/sing-vmess
+replace github.com/sagernet/sing-vmess => ./.sbr/sing-vmess
 
-replace github.com/dlclark/regexp2/v2 => ./.b-box/regexp2
+replace github.com/dlclark/regexp2/v2 => ./.sbr/regexp2
 
-replace github.com/dop251/goja => ./.b-box/goja
+replace github.com/dop251/goja => ./.sbr/goja

@@ -159,7 +159,7 @@ func TestUIMASQUEConfiguration(t *testing.T) {
 	if err := CheckConfig(`{"endpoints":[{"type":"masque-client","tag":"standard","server":"127.0.0.1","server_port":443,"version":2,"tls":{"enabled":true}}]}`); err != nil {
 		t.Fatal(err)
 	}
-	// The retired B-box custom masque outbound must no longer be accepted.
+	// The retired SBR custom masque outbound must no longer be accepted.
 	if err := CheckConfig(`{"outbounds":[{"type":"masque","tag":"legacy","server":"127.0.0.1","server_port":443}]}`); err == nil {
 		t.Fatal("retired custom masque outbound was accepted")
 	}

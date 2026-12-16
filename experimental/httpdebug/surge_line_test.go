@@ -11,7 +11,7 @@ import (
 func TestSurgeRuleLinesParseAndKeepTheirText(t *testing.T) {
 	const content = `{"enabled":true,
 		"url_rewrite":["^http://old\\.test/(.*) http://new.test/$1","^http://moved\\.test https://new.test 302","^http://ad\\.test/ _ reject"],
-		"header_rewrite":["^http://example\\.test header-add DNT 1","http-request ^http://example\\.test header-replace User-Agent Mozilla/5.0 (B-box)",
+		"header_rewrite":["^http://example\\.test header-add DNT 1","http-request ^http://example\\.test header-replace User-Agent Mozilla/5.0 (SBR)",
 			"http-response ^http://example\\.test header-replace-regex Date 2022 2023","http-request ^http://example\\.test header-del Cookie"],
 		"body_rewrite":["http-response ^http://example\\.test/ old new \"vip\":false \"vip\":true",
 			"http-response-jq ^http://example\\.test/ '.debug = true | .name = \"B box\"'","http-request-jq ^http://example\\.test/ .ok=true"],
@@ -30,7 +30,7 @@ func TestSurgeRuleLinesParseAndKeepTheirText(t *testing.T) {
 	}
 	headers := config.HeaderRewrite
 	if headers[0].Phase != "request" || headers[0].Operation != "add" || headers[0].Header != "DNT" || headers[0].Value != "1" ||
-		headers[1].Operation != "replace" || headers[1].Value != "Mozilla/5.0 (B-box)" ||
+		headers[1].Operation != "replace" || headers[1].Value != "Mozilla/5.0 (SBR)" ||
 		headers[2].Phase != "response" || headers[2].Operation != "replace_regex" || headers[2].Regex != "2022" || headers[2].Replacement != "2023" ||
 		headers[3].Operation != "delete" || headers[3].Header != "Cookie" {
 		t.Fatalf("header rewrite: %+v", headers)

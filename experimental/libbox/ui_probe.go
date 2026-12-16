@@ -81,7 +81,7 @@ func (s *CommandServer) newUIServerProbe() (*uiProbe, error) {
 	probe := newUIProbe(func() bool { return s.Instance() == instance },
 		func(ctx context.Context, conn net.Conn, address string, onClose func(error)) {
 			instance.Box().Router().RouteConnectionEx(ctx, conn, adapter.InboundContext{
-				Inbound: "b-box-probe", Network: "tcp", Source: M.ParseSocksaddr("127.0.0.1:0"), Destination: M.ParseSocksaddr(address),
+				Inbound: "sbr-probe", Network: "tcp", Source: M.ParseSocksaddr("127.0.0.1:0"), Destination: M.ParseSocksaddr(address),
 			}, onClose)
 		})
 	s.uiProbes.add(probe)

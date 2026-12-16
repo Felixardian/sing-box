@@ -43,7 +43,12 @@ type moduleDescription struct {
 	invalid     error
 }
 
-const moduleFormatError = "B-box modules must be JSON documents with format b-box-module and version 1 (.bbmd)."
+const (
+	moduleFormat = "sbr-module"
+	// Legacy documents written before the SBR rename remain readable.
+	legacyModuleFormat = "b-box-module"
+	moduleFormatError  = "SBR modules must be JSON documents with format sbr-module and version 1 (.sbrmd); legacy b-box-module (.bbmd) documents are also accepted."
+)
 
 // Decode with UseNumber throughout and reject duplicate keys and trailing JSON
 // before native option decoders receive a contribution.
@@ -264,17 +269,17 @@ func readModuleContext(ctx context.Context, source option.ModuleOptions) (result
 	}
 	value, err := decodeModuleJSON([]byte(content))
 	if err != nil {
-		return fail(fmt.Errorf("invalid B-box module JSON: %w", err))
+		return fail(fmt.Errorf("invalid SBR module JSON: %w", err))
 	}
 	document, ok := value.(moduleObject)
-	if !ok || document["format"] != "b-box-module" {
+	if !ok || document["format"] != moduleFormat && document["format"] != legacyModuleFormat {
 		return fail(fmt.Errorf("%s", moduleFormatError))
 	}
 	result.Supported = true
 	version, ok := document["version"].(json.Number)
 	versionNumber, versionErr := version.Int64()
 	if !ok || versionErr != nil || versionNumber != 1 {
-		return fail(fmt.Errorf("unsupported B-box module version; expected version 1"))
+		return fail(fmt.Errorf("unsupported SBR module version; expected version 1"))
 	}
 	if err := moduleKeys(document, "module", "format", "version", "name", "description", "dns", "route", "mitm", "http_rewrite", "scripts", "panels"); err != nil {
 		return fail(err)
@@ -466,7 +471,7 @@ func readModuleContext(ctx context.Context, source option.ModuleOptions) (result
 
 func moduleResourceName(id, section, name string) string {
 	hash := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("b-box-module:%x:%s:%s", hash, section, name)
+	return fmt.Sprintf("sbr-module:%x:%s:%s", hash, section, name)
 }
 
 func validModuleStorageNamespace(namespace string) bool {

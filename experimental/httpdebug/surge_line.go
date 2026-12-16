@@ -13,7 +13,7 @@ import (
 	"github.com/sagernet/sing-box/schema"
 )
 
-// A rewrite list item is either the B-box object or one line in the syntax of
+// A rewrite list item is either the SBR object or one line in the syntax of
 // the matching Surge profile section. A line is kept as written when the
 // profile is formatted; only the object form carries name, match and disabled.
 

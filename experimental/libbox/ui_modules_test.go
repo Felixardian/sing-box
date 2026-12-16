@@ -21,7 +21,7 @@ func nativeModuleTestJSON(t *testing.T, value any) string {
 
 func nativeModuleTestSource(t *testing.T, id string, contributions moduleObject) option.ModuleOptions {
 	t.Helper()
-	contributions["format"], contributions["version"] = "b-box-module", 1
+	contributions["format"], contributions["version"] = "sbr-module", 1
 	return option.ModuleOptions{ID: id, Enabled: true, Content: nativeModuleTestJSON(t, contributions)}
 }
 
@@ -173,7 +173,7 @@ func TestUINativeModuleAttachmentsAndRemotePaths(t *testing.T) {
 	if parsed.Error != "" || parsed.values["scripts.generic"][0].(moduleObject)["source"] != "$done();" || parsed.values["http_rewrite.map_local"][0].(moduleObject)["data_type"] != "base64" {
 		t.Fatal(parsed)
 	}
-	source.URL, source.Attachments = "https://example.test/modules/example.bbmd", nil
+	source.URL, source.Attachments = "https://example.test/modules/example.sbrmd", nil
 	parsed = readModule(source)
 	if parsed.Error != "" || parsed.values["scripts.generic"][0].(moduleObject)["script_path"] != "https://example.test/modules/helper.js" || parsed.values["http_rewrite.map_local"][0].(moduleObject)["data"] != "https://example.test/modules/asset.bin" {
 		t.Fatal(parsed)
@@ -208,7 +208,7 @@ func TestUINativeModuleRejectsWholeInvalidContribution(t *testing.T) {
 			if strings.HasPrefix(extra, `"version"`) {
 				version = ""
 			}
-			source := option.ModuleOptions{ID: "invalid", Enabled: true, Content: `{"format":"b-box-module",` + version + `"name":"Invalid",` + extra + `}`, Attachments: map[string]string{"helper.js": "JGRvbmUoKTs="}}
+			source := option.ModuleOptions{ID: "invalid", Enabled: true, Content: `{"format":"sbr-module",` + version + `"name":"Invalid",` + extra + `}`, Attachments: map[string]string{"helper.js": "JGRvbmUoKTs="}}
 			parsed := readModule(source)
 			if !parsed.Supported || parsed.Error == "" || parsed.HasScripts || len(parsed.Lines) != 0 || len(parsed.values) != 0 {
 				t.Fatal("invalid module was partially admitted", parsed)
@@ -228,12 +228,12 @@ func TestUINativeModuleRejectsWholeInvalidContribution(t *testing.T) {
 
 func TestUINativeModuleStrictJSON(t *testing.T) {
 	for _, content := range []string{
-		`{"format":"b-box-module","version":1,"version":1}`,
-		`{"format":"b-box-module","version":1} {}`,
-		`{"format":"b-box-module","version":1,/* comment */"name":"x"}`,
-		`{"format":"b-box-module","version":1,"scripts":null}`,
-		`{"format":"b-box-module","version":1,"route":{"rules":null}}`,
-		`{"format":"b-box-module","version":1.0}`,
+		`{"format":"sbr-module","version":1,"version":1}`,
+		`{"format":"sbr-module","version":1} {}`,
+		`{"format":"sbr-module","version":1,/* comment */"name":"x"}`,
+		`{"format":"sbr-module","version":1,"scripts":null}`,
+		`{"format":"sbr-module","version":1,"route":{"rules":null}}`,
+		`{"format":"sbr-module","version":1.0}`,
 	} {
 		parsed := readModule(option.ModuleOptions{Content: content})
 		if parsed.Error == "" || len(parsed.Lines) != 0 {
@@ -393,7 +393,7 @@ func TestUINativeModuleDescriptionsSerializeZeroTaskIndex(t *testing.T) {
 
 func TestUINativeModuleRejectsCredentialedURL(t *testing.T) {
 	source := nativeModuleTestSource(t, "cred", moduleObject{"mitm": moduleObject{"hosts": []string{"cred.test"}}})
-	source.URL = "https://user:pass@example.test/mod.bbmd"
+	source.URL = "https://user:pass@example.test/mod.sbrmd"
 	if parsed := readModule(source); parsed.Error == "" {
 		t.Fatal("credentialed remote module URL was accepted")
 	}
@@ -413,5 +413,13 @@ func TestUINativeModuleRetainsJSONDecoderDepthValidation(t *testing.T) {
 	parsed := readModule(option.ModuleOptions{Content: string(data)})
 	if parsed.Error == "" || len(parsed.Lines) != 0 || len(parsed.values) != 0 {
 		t.Fatal("over-depth module content admitted", parsed)
+	}
+}
+
+func TestUILegacyModuleFormatStillReadable(t *testing.T) {
+	source := option.ModuleOptions{ID: "legacy", Enabled: true, Content: `{"format":"b-box-module","version":1,"name":"Legacy","mitm":{"hosts":["legacy.test"]}}`}
+	parsed := readModule(source)
+	if !parsed.Supported || parsed.Error != "" || parsed.Name != "Legacy" || len(parsed.hosts) != 1 {
+		t.Fatal(parsed)
 	}
 }

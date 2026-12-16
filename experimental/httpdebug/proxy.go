@@ -385,7 +385,7 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				if errors.Is(err, errRewriteSize) {
 					status = http.StatusRequestEntityTooLarge
 				}
-				e.writeError(w, request, "B-box: request processing failed; see service logs", status)
+				e.writeError(w, request, "SBR: request processing failed; see service logs", status)
 				return
 			}
 			if !sameRewriteOrigin(request.URL, &originalURL) {
@@ -458,7 +458,7 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 					panic(http.ErrAbortHandler)
 				}
 				e.reportError("Upstream HTTP " + metadata.Host + ": " + err.Error())
-				e.writeError(w, r, "B-box: upstream connection failed; see service logs", http.StatusBadGateway)
+				e.writeError(w, r, "SBR: upstream connection failed; see service logs", http.StatusBadGateway)
 			},
 		}
 		proxy.ServeHTTP(w, request)

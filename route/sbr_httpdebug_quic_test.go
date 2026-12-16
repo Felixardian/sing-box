@@ -173,19 +173,19 @@ func prepareCaptureQUIC(t *testing.T, directory string, pem string, signer *ecds
 	t.Cleanup(httpdebug.Stop)
 }
 
-func testBboxHTTPDebugQUIC(t *testing.T, directory string) {
+func testSBRHTTPDebugQUIC(t *testing.T, directory string) {
 	t.Run("HTTP3-route-and-connection", func(t *testing.T) {
-		testBboxHTTPDebugQUICRoute(t, directory, false)
+		testSBRHTTPDebugQUICRoute(t, directory, false)
 	})
 	t.Run("HTTP3-stalled-packet-pipe-stop", func(t *testing.T) {
-		testBboxHTTPDebugQUICRoute(t, directory, true)
+		testSBRHTTPDebugQUICRoute(t, directory, true)
 	})
 	t.Run("QUIC-unmatched-replay", func(t *testing.T) {
-		testBboxHTTPDebugQUICReplay(t, directory)
+		testSBRHTTPDebugQUICReplay(t, directory)
 	})
 }
 
-func testBboxHTTPDebugQUICRoute(t *testing.T, directory string, stall bool) {
+func testSBRHTTPDebugQUICRoute(t *testing.T, directory string, stall bool) {
 	certificate, originRoots, pem, signer, clientRoots := captureQUICCertificates(t)
 	rawOrigin, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -389,7 +389,7 @@ func testBboxHTTPDebugQUICRoute(t *testing.T, directory string, stall bool) {
 	}
 }
 
-func testBboxHTTPDebugQUICReplay(t *testing.T, directory string) {
+func testSBRHTTPDebugQUICReplay(t *testing.T, directory string) {
 	_, _, pem, signer, _ := captureQUICCertificates(t)
 	prepareCaptureQUIC(t, directory, pem, signer)
 	for _, test := range []struct{ name, sni, protocol string }{

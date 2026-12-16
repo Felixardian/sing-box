@@ -173,7 +173,7 @@ func TestRejectResponseActionsPreserveStatusBodyAndContentType(t *testing.T) {
 		body   string
 		mime   string
 	}{
-		{"reject", 403, "Request rejected by B-box rewrite\n", ""},
+		{"reject", 403, "Request rejected by SBR rewrite\n", ""},
 		{"reject-200", 200, "", "text/plain; charset=utf-8"},
 		{"reject-dict", 200, "{}", "application/json"},
 	} {

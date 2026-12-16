@@ -12,15 +12,29 @@ import (
 // The marker is a JSON comment, accepted and ignored by the core's decoder.
 // It travels with the configuration, including shares and backups, without
 // introducing a core option or a separate runtime node document.
-const uiNodeLocalPrefix = "// b-box-local-nodes: "
+const (
+	uiNodeLocalPrefix = "// sbr-local-nodes: "
+	// Configurations written before the SBR rename carry this marker.
+	uiNodeLegacyLocalPrefix = "// b-box-local-nodes: "
+)
+
+func uiNodeLocalPrefixOf(header string) (string, bool) {
+	for _, prefix := range []string{uiNodeLocalPrefix, uiNodeLegacyLocalPrefix} {
+		if strings.HasPrefix(header, prefix) {
+			return prefix, true
+		}
+	}
+	return "", false
+}
 
 func uiNodeLocalTags(config string) ([]string, bool, error) {
 	header := strings.TrimLeft(config, " \t\r\n")
-	if !strings.HasPrefix(header, uiNodeLocalPrefix) {
+	prefix, marked := uiNodeLocalPrefixOf(header)
+	if !marked {
 		return nil, false, nil
 	}
 	header, _, _ = strings.Cut(header, "\n")
-	tags, err := uiNodeTextList(strings.TrimSpace(strings.TrimPrefix(header, uiNodeLocalPrefix)))
+	tags, err := uiNodeTextList(strings.TrimSpace(strings.TrimPrefix(header, prefix)))
 	if err != nil {
 		return nil, true, E.Cause(err, "decode local node names")
 	}
@@ -57,7 +71,7 @@ func uiNodeMarkConfig(config string, root *uiNodeObject, tags []string, markEmpt
 		return "", err
 	}
 	trimmed := strings.TrimLeft(config, " \t\r\n")
-	if strings.HasPrefix(trimmed, uiNodeLocalPrefix) {
+	if _, marked := uiNodeLocalPrefixOf(trimmed); marked {
 		_, config, _ = strings.Cut(trimmed, "\n")
 	}
 	return uiNodeLocalPrefix + header + "\n" + config, nil

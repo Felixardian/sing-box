@@ -233,7 +233,7 @@ func executeScript(parent context.Context, program *goja.Program, label, kind st
 	defer running.Add(-1)
 	vm := goja.New()
 	_ = vm.Set("$environment", map[string]string{
-		"surge-version": "B-box",
+		"surge-version": "SBR",
 		"system":        "Android",
 		"language":      "en",
 	})

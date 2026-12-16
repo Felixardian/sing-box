@@ -35,7 +35,7 @@ func (o *captureRawTCPOutbound) NewConnection(_ context.Context, raw net.Conn, m
 	}()
 }
 
-func testBboxHTTPDebugRawTCP(t *testing.T, directory string) {
+func testSBRHTTPDebugRawTCP(t *testing.T, directory string) {
 	t.Helper()
 	if err := httpdebug.Start(directory, `{"ports":[9001],"rawTCP":true,"bodyLimit":-1}`, "", nil); err != nil {
 		t.Fatal(err)

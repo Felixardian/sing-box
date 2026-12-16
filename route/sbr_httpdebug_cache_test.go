@@ -42,7 +42,7 @@ func (c *cacheTestObservedConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func TestBboxHTTPDebugCacheCloseInterruptsNetworkReadAndWrite(t *testing.T) {
+func TestSBRHTTPDebugCacheCloseInterruptsNetworkReadAndWrite(t *testing.T) {
 	for _, writing := range []bool{false, true} {
 		name := "read"
 		if writing {
@@ -99,7 +99,7 @@ func TestBboxHTTPDebugCacheCloseInterruptsNetworkReadAndWrite(t *testing.T) {
 	}
 }
 
-func TestBboxHTTPDebugCacheTransferSurvivesClose(t *testing.T) {
+func TestSBRHTTPDebugCacheTransferSurvivesClose(t *testing.T) {
 	local, peer := net.Pipe()
 	defer local.Close()
 	defer peer.Close()
@@ -139,7 +139,7 @@ func (w *cacheTestHeldWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestBboxHTTPDebugCacheWriteToOwnsBytesWhileCloseReturns(t *testing.T) {
+func TestSBRHTTPDebugCacheWriteToOwnsBytesWhileCloseReturns(t *testing.T) {
 	local, peer := net.Pipe()
 	defer local.Close()
 	defer peer.Close()
@@ -192,7 +192,7 @@ func (w *cacheTestResultWriter) Write(p []byte) (int, error) {
 	return w.written, w.err
 }
 
-func TestBboxHTTPDebugCacheWriteToPreservesUnwrittenSuffix(t *testing.T) {
+func TestSBRHTTPDebugCacheWriteToPreservesUnwrittenSuffix(t *testing.T) {
 	prefix := []byte("a cached prefix")
 	writeFailure := errors.New("destination failed")
 	for _, test := range []struct {
@@ -259,7 +259,7 @@ func (o *cacheTestPausedOutbound) NewConnection(ctx context.Context, conn net.Co
 	}()
 }
 
-func testBboxHTTPDebugPreSniffedTCPStopsWithPendingCache(t *testing.T, directory string) {
+func testSBRHTTPDebugPreSniffedTCPStopsWithPendingCache(t *testing.T, directory string) {
 	t.Helper()
 	defer httpdebug.StopService()
 	for range 16 {
@@ -326,7 +326,7 @@ func testBboxHTTPDebugPreSniffedTCPStopsWithPendingCache(t *testing.T, directory
 	}
 }
 
-func testBboxHTTPDebugPreSniffedTCPKeepsCacheCountersAndHalfClose(t *testing.T, directory string) {
+func testSBRHTTPDebugPreSniffedTCPKeepsCacheCountersAndHalfClose(t *testing.T, directory string) {
 	t.Helper()
 	for _, capture := range []bool{false, true} {
 		name, host, ports := "bypass", "cached-bypass.test", "[9002]"

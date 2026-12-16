@@ -33,7 +33,7 @@ func manualUpdateTestSet(t *testing.T, url string) *RemoteRuleSet {
 	return s
 }
 
-func TestBboxRuleSetManualAndAutomaticUpdatesSerializeAndQueuedCancellationDoesNotFetch(t *testing.T) {
+func TestSBRRuleSetManualAndAutomaticUpdatesSerializeAndQueuedCancellationDoesNotFetch(t *testing.T) {
 	entered, release := make(chan struct{}, 2), make(chan struct{})
 	var count atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +96,7 @@ func (*manualUpdateFailingCache) SaveRuleSet(string, *adapter.SavedBinary) error
 	return errors.New("disk full")
 }
 
-func TestBboxRuleSetCacheFailureRetainsLiveRulesETagAndTime(t *testing.T) {
+func TestSBRRuleSetCacheFailureRetainsLiveRulesETagAndTime(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"new"`)
 		w.Write([]byte(`{"version":4,"rules":[{"domain":["new.test"]}]}`))

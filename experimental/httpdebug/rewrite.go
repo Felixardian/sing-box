@@ -191,7 +191,7 @@ func (p *httpProgram) request(request *http.Request, id, address string, note fu
 		note(rule.label)
 		switch rule.options.Action {
 		case "reject":
-			return localRewriteResponse(request, http.StatusForbidden, make(http.Header), []byte("Request rejected by B-box rewrite\n")), nil
+			return localRewriteResponse(request, http.StatusForbidden, make(http.Header), []byte("Request rejected by SBR rewrite\n")), nil
 		case "reject-200":
 			return localRewriteResponse(request, http.StatusOK, http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, nil), nil
 		case "reject-dict":

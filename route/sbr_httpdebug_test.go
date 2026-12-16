@@ -29,7 +29,7 @@ type captureTestOutbound struct {
 	metadata chan adapter.InboundContext
 }
 
-func TestBboxHTTPDebugSniffGrowsAndReplaysLargeHeaders(t *testing.T) {
+func TestSBRHTTPDebugSniffGrowsAndReplaysLargeHeaders(t *testing.T) {
 	client, inbound := net.Pipe()
 	defer client.Close()
 	defer inbound.Close()
@@ -63,7 +63,7 @@ func (o *captureTestOutbound) NewConnection(ctx context.Context, conn net.Conn, 
 	}()
 }
 
-func TestBboxHTTPDebugKeepsSelectedRouteAndReplaysUnmatchedBytes(t *testing.T) {
+func TestSBRHTTPDebugKeepsSelectedRouteAndReplaysUnmatchedBytes(t *testing.T) {
 	directory := t.TempDir()
 	if err := httpdebug.Start(directory, `{}`, "", nil); err != nil {
 		t.Fatal(err)
@@ -134,29 +134,29 @@ func TestBboxHTTPDebugKeepsSelectedRouteAndReplaysUnmatchedBytes(t *testing.T) {
 	}
 	// All capture sessions share one private store, including across restarts.
 	t.Run("connection-ID", func(t *testing.T) {
-		testBboxHTTPDebugConnectionID(t, directory)
+		testSBRHTTPDebugConnectionID(t, directory)
 	})
 	for _, bypass := range []bool{false, true} {
 		t.Run(map[bool]string{false: "MITM", true: "unselected-TLS"}[bypass], func(t *testing.T) {
-			testBboxTLSRoute(t, directory, bypass)
+			testSBRTLSRoute(t, directory, bypass)
 		})
 	}
 	t.Run("raw-TCP", func(t *testing.T) {
-		testBboxHTTPDebugRawTCP(t, directory)
+		testSBRHTTPDebugRawTCP(t, directory)
 	})
 	t.Run("raw-TCP-half-close", func(t *testing.T) {
-		testBboxHTTPDebugRawTCPHalfClose(t, directory)
+		testSBRHTTPDebugRawTCPHalfClose(t, directory)
 	})
 	t.Run("pre-sniffed-TCP-stop", func(t *testing.T) {
-		testBboxHTTPDebugPreSniffedTCPStopsWithPendingCache(t, directory)
+		testSBRHTTPDebugPreSniffedTCPStopsWithPendingCache(t, directory)
 	})
 	t.Run("pre-sniffed-TCP-counters-half-close", func(t *testing.T) {
-		testBboxHTTPDebugPreSniffedTCPKeepsCacheCountersAndHalfClose(t, directory)
+		testSBRHTTPDebugPreSniffedTCPKeepsCacheCountersAndHalfClose(t, directory)
 	})
-	testBboxHTTPDebugQUIC(t, directory)
+	testSBRHTTPDebugQUIC(t, directory)
 }
 
-func testBboxHTTPDebugConnectionID(t *testing.T, directory string) {
+func testSBRHTTPDebugConnectionID(t *testing.T, directory string) {
 	t.Helper()
 	if err := httpdebug.Start(directory, `{}`, "", nil); err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func (o *captureTLSOutbound) NewConnection(ctx context.Context, raw net.Conn, m 
 	}()
 }
 
-func testBboxTLSRoute(t *testing.T, directory string, bypass bool) {
+func testSBRTLSRoute(t *testing.T, directory string, bypass bool) {
 	t.Helper()
 	// Upstream trust and MITM trust use separate keys and chains.
 	originKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

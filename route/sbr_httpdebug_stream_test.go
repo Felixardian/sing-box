@@ -71,7 +71,7 @@ func captureRealTCPPair(t *testing.T, deadline time.Time) (*net.TCPConn, *net.TC
 	return client, inbound
 }
 
-func testBboxHTTPDebugRawTCPHalfClose(t *testing.T, directory string) {
+func testSBRHTTPDebugRawTCPHalfClose(t *testing.T, directory string) {
 	for _, stopAfterEOF := range []bool{false, true} {
 		name, host := "response-after-EOF", "raw-eof.test"
 		if stopAfterEOF {

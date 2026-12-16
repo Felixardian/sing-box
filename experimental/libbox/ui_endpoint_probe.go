@@ -357,7 +357,7 @@ func (s *CommandServer) ProbeUIEndpoint(requestJSON string) (string, error) {
 			protoHint = "http"
 		}
 		metadata := adapter.InboundContext{
-			Inbound:              "b-box-dashboard",
+			Inbound:              "sbr-dashboard",
 			Network:              N.NetworkTCP,
 			Source:               M.ParseSocksaddr("127.0.0.1:0"),
 			Destination:          destAddr,
@@ -501,7 +501,7 @@ func (s *CommandServer) ProbeUIEndpoint(requestJSON string) (string, error) {
 		return marshal()
 	}
 	httpReq.Host = hostHeader
-	httpReq.Header.Set("User-Agent", "B-box")
+	httpReq.Header.Set("User-Agent", "SBR")
 	httpReq.Header.Set("Accept", "*/*")
 	httpReq.Header.Set("Connection", "close")
 

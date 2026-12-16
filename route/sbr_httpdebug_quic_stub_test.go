@@ -4,4 +4,4 @@ package route
 
 import "testing"
 
-func testBboxHTTPDebugQUIC(*testing.T, string) {}
+func testSBRHTTPDebugQUIC(*testing.T, string) {}

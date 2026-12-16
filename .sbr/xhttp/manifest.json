@@ -148,7 +148,7 @@
       "target": "transport/v2rayxhttp/download_address_test.go",
       "sha256": null,
       "overlay_sha256": "2f312a866cf51c7832cb659e941ce331e84a0082ab7dc433750a585a13b7d71e",
-      "adaptation": "B-box regression for independent download server/port defaults and overrides."
+      "adaptation": "SBR regression for independent download server/port defaults and overrides."
     },
     {
       "source": "transport/v2rayxhttp/e2e_close_test.go",
@@ -193,7 +193,7 @@
       "target": "transport/v2rayxhttp/errors_test.go",
       "sha256": "dc616936b312ef53964595c2cfef272d29ac6466f3fe416b8f04b5d2e343cae2",
       "overlay_sha256": "508326fdfc159c050317f275496ff454351486ef8b117544877097b627dc2dee",
-      "adaptation": "Add B-box regressions for direct/wrapped http.ErrBodyReadAfterClose and a same-message unrelated error that must remain a failure."
+      "adaptation": "Add SBR regressions for direct/wrapped http.ErrBodyReadAfterClose and a same-message unrelated error that must remain a failure."
     },
     {
       "source": "transport/v2rayxhttp/h1_upload.go",
@@ -345,7 +345,7 @@
     {
       "path": "libbox/ui_xhttp_test.go",
       "sha256": "45cfd7a7a140bba265ff644098a12ea213fed673a79f90095c5dced9eafd5a18",
-      "adaptation": "B-box full-core lifecycle, XHTTP/VLESS Encryption/Vision TLS 1.3 transfer, configuration/schema round-trip and handshake cancellation tests; inspired by MiChongs test/vless_encryption_test.go."
+      "adaptation": "SBR full-core lifecycle, XHTTP/VLESS Encryption/Vision TLS 1.3 transfer, configuration/schema round-trip and handshake cancellation tests; inspired by MiChongs test/vless_encryption_test.go."
     }
   ],
   "dependencies": [

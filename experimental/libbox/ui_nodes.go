@@ -1,6 +1,6 @@
 package libbox
 
-// B-box node parsing and editing of sing-box configurations. Documents are
+// SBR node parsing and editing of sing-box configurations. Documents are
 // edited as ordered values, so key order, fields unknown to this code and
 // integers beyond float64 precision reach the core unchanged.
 import (
