@@ -338,8 +338,7 @@ func TestRewriteCompoundMockOverHTTP1AndHTTP2(t *testing.T) {
 			name = "http2"
 		}
 		t.Run(name, func(t *testing.T) {
-			e, _, ca := mitmEngine(t, Config{})
-			e.recording.Store(nil)
+			e, ca := mitmEngine(t)
 			e.mitm.H2 = h2
 			e.rewrite = rewriteProgram(t, `{"enabled":true,"map_local":[
 				{"match":{"all":[{"subject":"url","regex":"/mock$"},{"subject":"request.method","equals":"POST"},{"subject":"request.header","header":"x-variant","equals":"enabled"}]},"status":201,"data":"old"},

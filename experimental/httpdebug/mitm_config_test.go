@@ -67,7 +67,7 @@ func TestMITMDefaultsAndExplicitProtocolOptOutSurviveFormatting(t *testing.T) {
 	if !config.H2 || config.SkipServerCertVerify || !config.BlockQUIC {
 		t.Fatalf("incorrect MITM defaults: %+v", config)
 	}
-	e, _ := testEngine(t, Config{})
+	e := testEngine(t)
 	e.mitm = config
 	if !e.RejectQUIC(Metadata{Host: "public.test", Port: 8443}) || e.RejectQUIC(Metadata{Host: "private.test", Port: 8443}) ||
 		e.RejectQUIC(Metadata{Host: "", Port: 443}) {

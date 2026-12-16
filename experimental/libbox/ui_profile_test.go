@@ -40,7 +40,7 @@ func TestUIProfileGetPreservesSubscriptionRequests(t *testing.T) {
 	auth, _ := url.Parse(server.URL + "/auth")
 	auth.User = url.UserPassword("user", "password")
 	for _, link := range []string{auth.String(), server.URL + "/redirect"} {
-		result, err := UIProfileGet(link, userAgent)
+		result, err := NewUIHTTPTask().ProfileGet(link, userAgent)
 		if err != nil || result == nil || result.Value != content {
 			t.Fatalf("subscription download: result=%v err=%v", result, err)
 		}
@@ -71,7 +71,7 @@ func TestUIProfileGetReadsBeyondFormerSizeCap(t *testing.T) {
 	for _, mode := range []string{"declared", "chunked", "gzip"} {
 		for _, size := range []int{formerProfileLimit, formerProfileLimit + 1} {
 			t.Run(mode+"/"+strconv.Itoa(size), func(t *testing.T) {
-				result, err := UIProfileGet(server.URL+"/"+mode+"?size="+strconv.Itoa(size), "SFA test")
+				result, err := NewUIHTTPTask().ProfileGet(server.URL+"/"+mode+"?size="+strconv.Itoa(size), "SFA test")
 				if err != nil || result == nil || len(result.Value) != size || !strings.HasPrefix(result.Value, "{}") {
 					t.Fatalf("subscription body was lost: result present=%v err=%v", result != nil, err)
 				}
@@ -132,7 +132,7 @@ func TestUIProfileGetRejectsErrorStatusWithoutReadingBody(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	result, err := UIProfileGet(server.URL, "SFA test")
+	result, err := NewUIHTTPTask().ProfileGet(server.URL, "SFA test")
 	if result != nil || err == nil || err.Error() != "HTTP 503 Service Unavailable" {
 		t.Fatalf("failed response waited for or read an error body: %v %v", result, err)
 	}
@@ -144,7 +144,7 @@ func TestUIProfileGetRejectsRedirectLoopsAndInvalidAddresses(t *testing.T) {
 	}))
 	defer server.Close()
 	for _, link := range []string{server.URL, "file:///profile.json", "https:///profile.json", "://invalid"} {
-		if result, err := UIProfileGet(link, "SFA test"); result != nil || err == nil {
+		if result, err := NewUIHTTPTask().ProfileGet(link, "SFA test"); result != nil || err == nil {
 			t.Fatalf("invalid subscription or redirect loop accepted: %s", link)
 		}
 	}

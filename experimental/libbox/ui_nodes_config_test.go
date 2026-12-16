@@ -83,29 +83,6 @@ func TestUINodeConfigRemove(t *testing.T) {
 	}
 }
 
-func TestUINodeConfigGet(t *testing.T) {
-	local := `{"type":"wireguard","tag":"Local","address":["10.0.0.2/32"],"private_key":"` + uiNodeTestKey(1) + `"}`
-	config := strings.Replace(uiNodeTestConfig, `"route":`, `"endpoints": [`+local+`], "route":`, 1)
-	for _, item := range []struct {
-		tag      string
-		endpoint bool
-		node     string
-	}{
-		{"Own", false, uiNodeTestNode("Own", "198.51.100.8")},
-		{"Local", true, local},
-	} {
-		found, err := GetUINode(config, item.tag)
-		result := uiNodeTestObject(t, uiNodeTestValue(t, item.tag, found, err))
-		endpoint, _ := result.get("endpoint").(bool)
-		if endpoint != item.endpoint || !uiNodeEqual(uiNodeTestJSON(t, result.text("content")), uiNodeTestJSON(t, item.node)) ||
-			result.get("origin") != nil || result.get("source") != nil {
-			t.Errorf("%s: found as %s", item.tag, found.Value)
-		}
-	}
-	_, err := GetUINode(config, "Nope")
-	uiNodeTestFails(t, "unknown node", err, "node not found: Nope")
-}
-
 func TestUINodeDefaultConfig(t *testing.T) {
 	config := GetUIDefaultConfig().Value
 	if err := CheckConfig(config); err != nil {

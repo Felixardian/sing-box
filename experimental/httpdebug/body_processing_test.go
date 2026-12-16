@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -51,7 +50,7 @@ func encodedBody(t *testing.T, body []byte, encodings ...string) []byte {
 	return body
 }
 
-func TestBodyEncodingsAgreeAcrossRewritingPreviewAndHAR(t *testing.T) {
+func TestBodyEncodingsAgreeAcrossRewriting(t *testing.T) {
 	for _, encoding := range []string{"gzip", "deflate", "raw-deflate", "br", "zstd", "gzip,br", "gzip,br,zstd", "gzip,br,gzip,br"} {
 		t.Run(encoding, func(t *testing.T) {
 			encodings := strings.Split(encoding, ",")
@@ -79,23 +78,6 @@ func TestBodyEncodingsAgreeAcrossRewritingPreviewAndHAR(t *testing.T) {
 			response.Body.Close()
 			if err != nil || string(got) != "new" || response.Header.Get("Content-Encoding") != "" {
 				t.Fatalf("response was not decoded and rewritten: %q %v", got, err)
-			}
-			headers, _ := captureHeaders(header, "")
-			message := Message{Headers: headers, BodyComplete: true, BodyBytes: int64(len(wire))}
-			if got := previewForTest(t, message, wire); got.Text != "old" || got.Encoding != "text" || got.Truncated {
-				t.Fatalf("preview disagrees with body decoding: %+v", got)
-			}
-			for _, content := range []map[string]any{
-				harContentForTest(t, message, wire, false),
-				harContentForTest(t, message, wire, true),
-			} {
-				decoded, err := base64.StdEncoding.DecodeString(content["text"].(string))
-				if content["_encoding"] == "" {
-					decoded, err = []byte(content["text"].(string)), nil
-				}
-				if err != nil || string(decoded) != "old" || content["_rawBody"] != base64.StdEncoding.EncodeToString(wire) {
-					t.Fatal("HAR disagrees with decoding or lost the original bytes")
-				}
 			}
 		})
 	}

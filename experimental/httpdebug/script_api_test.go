@@ -389,11 +389,11 @@ func TestHTTPScriptChainingAndSurgeAPIs(t *testing.T) {
 			Source: `if($environment.system!=='Android' || !$environment.language) throw Error('env');
 				if($network.wifi.ssid!=='Office' || $network.v4.primaryAddress!=='192.168.1.5' || $event.data.type!=='wifi') throw Error('network');
 				$notification.post('Title','Sub','Body',{url:'https://example.test'});
-				$done({ssid:$network.wifi.ssid});`,
+				$done();`,
 		}}})
 		program := scriptProgram(t, string(encoded))
-		out, err := runTaskScript(context.Background(), program.event[0], 0, env, true)
-		if err != nil || out.Result != `{"ssid":"Office"}` {
+		out, err := runTaskScript(context.Background(), program.event[0], 0, env)
+		if err != nil || out.Error != "" {
 			t.Fatalf("event script failed: %+v %v", out, err)
 		}
 		if gotTitle != "Title" || gotSub != "Sub" || gotBody != "Body" || gotURL != "https://example.test" {

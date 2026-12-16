@@ -20,14 +20,9 @@ func TestUINodeConfigHeadersAreData(t *testing.T) {
 	if node.text("detour") != "Exit 2" || !uiNodeEqual(node.object("transport").object("headers"), headers) {
 		t.Errorf("append changed header data: %s", update.Config)
 	}
-	merged, err := MergeUIConfigNodes(update.Config, current)
-	config := uiNodeTestValue(t, "merge arbitrary headers", merged, err)
-	node = uiNodeTestFind(uiNodeTestObject(t, config).list("outbounds"), "Web")
-	if !uiNodeEqual(node.object("transport").object("headers"), headers) {
-		t.Errorf("merge changed header data: %s", config)
-	}
 	// A renamed dial target updates the real detour, not HTTP header values.
 	current = `{"outbounds":[` + exit + "," + web + `]}`
+	config := ""
 	renamed, err := SetUIConfigNode(current, "Exit", strings.Replace(exit, `"tag":"Exit"`, `"tag":"Renamed"`, 1))
 	config = uiNodeTestValue(t, "rename beside arbitrary headers", renamed, err)
 	node = uiNodeTestFind(uiNodeTestObject(t, config).list("outbounds"), "Web")
@@ -44,10 +39,5 @@ func TestUINodeConfigOrdinaryDirectMember(t *testing.T) {
 	}
 	if got := uiNodeTestMembers(uiNodeTestObject(t, update.Config), "auto"); got != "direct,Local" {
 		t.Errorf("ordinary append removed declared direct member: %s", got)
-	}
-	merged, err := MergeUIConfigNodes(update.Config, current)
-	config := uiNodeTestValue(t, "refresh declared direct member", merged, err)
-	if got := uiNodeTestMembers(uiNodeTestObject(t, config), "auto"); got != "direct,Local" {
-		t.Errorf("refresh removed declared direct member: %s", got)
 	}
 }

@@ -108,29 +108,8 @@ func finishWebSocketTestSession(t *testing.T, client, server net.Conn, done <-ch
 	}
 }
 
-func waitWebSocketMessages(t *testing.T, store *Store, count int) []Summary {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		var messages []Summary
-		complete := true
-		for _, item := range store.Page(0, "").Items {
-			if item.Protocol == "WebSocket" {
-				messages = append(messages, item)
-				complete = complete && item.Complete
-			}
-		}
-		if len(messages) == count && complete {
-			return messages
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("WebSocket messages did not complete: %+v", store.Page(0, ""))
-	return nil
-}
-
 func TestWebSocketUpgradeSnapshotsHandshakeBeforeProxyMutation(t *testing.T) {
-	engine, store := testEngine(t, Config{})
+	engine := testEngine(t)
 	request, response := webSocketTestHeaders("permessage-deflate")
 	upstream, origin := net.Pipe()
 	defer origin.Close()
@@ -159,11 +138,6 @@ func TestWebSocketUpgradeSnapshotsHandshakeBeforeProxyMutation(t *testing.T) {
 	}
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
-	}
-	items := waitWebSocketMessages(t, store, 1)
-	detail, err := store.detailWithBodies(items[0].ID)
-	if err != nil || !bytes.Equal(detail.RequestBody, payload) || detail.Request.URL != "ws://example.test/socket" {
-		t.Fatalf("message did not use the original opening handshake: %+v %v", detail, err)
 	}
 }
 
@@ -318,8 +292,8 @@ func TestWebSocketDeflateNegotiationAndContextTakeover(t *testing.T) {
 	}
 }
 
-func TestWebSocketCompressedFragmentsPreserveWireAndDecodeRecording(t *testing.T) {
-	engine, store := testEngine(t, Config{BodyLimit: -1})
+func TestWebSocketCompressedFragmentsPreserveWire(t *testing.T) {
+	engine := testEngine(t)
 	client, server, done := webSocketTestSession(t, engine,
 		"permessage-deflate; client_no_context_takeover; server_no_context_takeover")
 	compressor := newWebSocketTestDeflater(t)
@@ -353,16 +327,11 @@ func TestWebSocketCompressedFragmentsPreserveWireAndDecodeRecording(t *testing.T
 	if !bytes.Equal(forwarded.Bytes(), encoded) {
 		t.Fatal("inspection changed the original compressed payload")
 	}
-	items := waitWebSocketMessages(t, store, 1)
-	detail, err := store.detailWithBodies(items[0].ID)
-	if err != nil || !bytes.Equal(detail.RequestBody, payload) || !detail.Request.BodyComplete {
-		t.Fatalf("compressed message was not recorded as complete decoded text: %+v %v", detail, err)
-	}
 	finishWebSocketTestSession(t, client, server, done)
 }
 
-func TestWebSocketFragmentControlAndRecordingBoundaries(t *testing.T) {
-	engine, store := testEngine(t, Config{})
+func TestWebSocketFragmentControlBoundaries(t *testing.T) {
+	engine := testEngine(t)
 	client, server, done := webSocketTestSession(t, engine, "")
 	text := []byte("你好🙂")
 	writeDone := make(chan error, 1)
@@ -388,54 +357,19 @@ func TestWebSocketFragmentControlAndRecordingBoundaries(t *testing.T) {
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
 	}
-	items := waitWebSocketMessages(t, store, 1)
-	detail, err := store.detailWithBodies(items[0].ID)
-	if err != nil || !bytes.Equal(detail.RequestBody, text) || detail.Metadata.Opcode != 1 ||
-		detail.Metadata.Direction != "client" || detail.Metadata.ParentID == "" || detail.Metadata.ConnectionID != "client-connection" {
-		t.Fatalf("fragments did not form one associated text message: %+v %v", detail, err)
-	}
-	// Stop halfway through one fragmented message, then restart. Its remaining
-	// fragment must not create a new record; the next data message is admitted.
-	go func() { writeDone <- webSocketTestWrite(client, webSocketBinary, false, false, true, []byte{0, 255}) }()
-	if _, _, err := webSocketTestRead(server, true, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	// Receiving the forwarded fragment does not synchronize with the store's
-	// later append. Stop only after the prefix under test has been captured.
-	partialID := ""
-	deadline := time.Now().Add(2 * time.Second)
-	for partialID == "" && time.Now().Before(deadline) {
-		for _, item := range store.Page(0, "").Items {
-			if item.Direction != "client" || item.Opcode != webSocketBinary {
-				continue
-			}
-			detail, err := store.detailWithBodies(item.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if bytes.Equal(detail.RequestBody, []byte{0, 255}) && !detail.Request.BodyComplete {
-				partialID = item.ID
-				break
-			}
-		}
-		if partialID == "" {
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	if partialID == "" {
-		t.Fatal("initial fragment was not captured before stopping recording")
-	}
-	engine.stopRecording()
-	config := Config{Version: 3, BodyLimit: 64, Ports: []uint16{80}}
-	engine.recording.Store(&config)
+	// A second fragmented message follows the first on the same session.
 	go func() {
-		writeDone <- webSocketTestWrite(client, webSocketContinuation, true, false, true, []byte{1, 2})
+		err := webSocketTestWrite(client, webSocketBinary, false, false, true, []byte{0, 255})
+		if err == nil {
+			err = webSocketTestWrite(client, webSocketContinuation, true, false, true, []byte{1, 2})
+		}
+		writeDone <- err
 	}()
-	if _, _, err := webSocketTestRead(server, true, false); err != nil {
-		t.Fatal(err)
+	for _, expected := range []int{webSocketBinary, webSocketContinuation} {
+		frame, _, err := webSocketTestRead(server, true, false)
+		if err != nil || frame.opcode != expected {
+			t.Fatalf("second fragmented message changed: %+v %v", frame, err)
+		}
 	}
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
@@ -450,16 +384,11 @@ func TestWebSocketFragmentControlAndRecordingBoundaries(t *testing.T) {
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
 	}
-	waitWebSocketMessages(t, store, 3)
-	detail, err = store.detailWithBodies(partialID)
-	if err != nil || !bytes.Equal(detail.RequestBody, []byte{0, 255}) || detail.Request.BodyComplete {
-		t.Fatalf("restarted recording changed a stopped fragmented message: %+v %v", detail, err)
-	}
 	finishWebSocketTestSession(t, client, server, done)
 }
 
 func TestWebSocketCompressedScriptRewriteDropAndInjection(t *testing.T) {
-	engine, store := testEngine(t, Config{BodyLimit: -1})
+	engine := testEngine(t)
 	engine.scripts = scriptProgram(t, `{"stream":[{"type":"websocket","direction":"client","pattern":"^ws://example[.]test/socket$","source":"if ($message.body.indexOf('first:') === 0) $done({body:'changed', inject:[{direction:'server',body:'notice',opcode:1}]}); else if ($message.body === 'drop') $done({drop:true,inject:[{direction:'client',body:'injected',opcode:1}]}); else if ($message.body === 'injected') $done({body:'recursive'}); else $done();"}]}`)
 	client, server, done := webSocketTestSession(t, engine, "permessage-deflate")
 	compressor := newWebSocketTestDeflater(t)
@@ -497,26 +426,6 @@ func TestWebSocketCompressedScriptRewriteDropAndInjection(t *testing.T) {
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
 	}
-	items := waitWebSocketMessages(t, store, 5)
-	var dropped, injected int
-	for _, item := range items {
-		detail, err := store.detailWithBodies(item.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if detail.Metadata.Dropped {
-			dropped++
-			if string(detail.RequestBody) != "drop" {
-				t.Fatal("dropped message payload was not retained")
-			}
-		}
-		if detail.Metadata.Injected {
-			injected++
-		}
-	}
-	if dropped != 1 || injected != 2 {
-		t.Fatalf("drop/injection metadata lost: dropped=%d injected=%d", dropped, injected)
-	}
 	finishWebSocketTestSession(t, client, server, done)
 }
 
@@ -538,7 +447,7 @@ func TestWebSocketScriptEmptyMessageRewrite(t *testing.T) {
 			{"deflate", "permessage-deflate"},
 		} {
 			t.Run(message.name+"/"+transport.name, func(t *testing.T) {
-				engine, store := testEngine(t, Config{BodyLimit: -1})
+				engine := testEngine(t)
 				engine.scripts = scriptProgram(t, `{"stream":[{"type":"websocket","direction":"client","pattern":"^ws://example[.]test/socket$","binary_body":true,"source":"$done({body:`+message.result+`});"}]}`)
 				client, server, done := webSocketTestSession(t, engine, transport.extensions)
 				payload := message.body
@@ -556,11 +465,6 @@ func TestWebSocketScriptEmptyMessageRewrite(t *testing.T) {
 				}
 				if err := <-writeDone; err != nil {
 					t.Fatal(err)
-				}
-				items := waitWebSocketMessages(t, store, 1)
-				detail, err := store.detailWithBodies(items[0].ID)
-				if err != nil || len(detail.RequestBody) != 0 || !detail.Request.BodyComplete || detail.Metadata.Dropped {
-					t.Fatalf("empty rewritten message was not recorded as a forwarded complete message: %+v %v", detail, err)
 				}
 				finishWebSocketTestSession(t, client, server, done)
 			})
@@ -591,7 +495,7 @@ func TestWebSocketScriptLimitsFollowShrinkingChain(t *testing.T) {
 			{"deflate", "permessage-deflate"},
 		} {
 			t.Run(limits.name+"/"+transport.name, func(t *testing.T) {
-				engine, store := testEngine(t, Config{BodyLimit: -1})
+				engine := testEngine(t)
 				// Disabled and nonmatching narrow rules cannot constrain loading.
 				engine.scripts = scriptProgram(t, fmt.Sprintf(`{"max_body_bytes":%d,"stream":[
 {"type":"websocket","direction":"client","max_body_bytes":1,"disabled":true,"source":"throw Error('disabled rule executed');"},
@@ -622,64 +526,14 @@ func TestWebSocketScriptLimitsFollowShrinkingChain(t *testing.T) {
 				if err := <-writeDone; err != nil {
 					t.Fatal(err)
 				}
-				items := waitWebSocketMessages(t, store, 1)
-				detail, err := store.detailWithBodies(items[0].ID)
-				if err != nil || string(detail.RequestBody) != limits.expected || !detail.Request.BodyComplete || detail.Metadata.Dropped {
-					t.Fatalf("script chain result was not recorded completely: %+v %v", detail, err)
-				}
-				if preserved && !strings.Contains(detail.Note, "exceeds") {
-					t.Fatal("configured limit fallback did not explain why the original was preserved")
-				}
 				finishWebSocketTestSession(t, client, server, done)
 			})
 		}
 	}
 }
 
-func TestWebSocketManualInjectionWaitsForFragmentBoundary(t *testing.T) {
-	engine, store := testEngine(t, Config{})
-	client, server, done := webSocketTestSession(t, engine, "")
-	writeDone := make(chan error, 1)
-	go func() { writeDone <- webSocketTestWrite(client, webSocketText, false, false, true, []byte("start")) }()
-	if _, _, err := webSocketTestRead(server, true, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	err := engine.InjectStream(ctx, "00112233445566778899aabbccddeeff", "client", 1, []byte("cancelled"))
-	cancel()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("queued injection did not cancel at the fragment boundary: %v", err)
-	}
-	injected := make(chan error, 1)
-	go func() {
-		injected <- engine.InjectStream(context.Background(), "00112233445566778899aabbccddeeff", "client", 1, []byte("injected"))
-	}()
-	go func() {
-		writeDone <- webSocketTestWrite(client, webSocketContinuation, true, false, true, []byte("end"))
-	}()
-	frame, payload, err := webSocketTestRead(server, true, false)
-	if err != nil || frame.opcode != webSocketContinuation || string(payload) != "end" {
-		t.Fatal("manual injection split a fragmented message", err)
-	}
-	frame, payload, err = webSocketTestRead(server, true, false)
-	if err != nil || frame.opcode != webSocketText || string(payload) != "injected" {
-		t.Fatal("manual injection was not sent after FIN", err)
-	}
-	if err := <-injected; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	waitWebSocketMessages(t, store, 2)
-	finishWebSocketTestSession(t, client, server, done)
-}
-
 func TestWebSocketInvalidFrameClosesWithProtocolError(t *testing.T) {
-	engine, _ := testEngine(t, Config{})
+	engine := testEngine(t)
 	client, server, done := webSocketTestSession(t, engine, "")
 	writeDone := make(chan error, 1)
 	go func() {
@@ -707,62 +561,4 @@ func TestWebSocketInvalidFrameClosesWithProtocolError(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("invalid frame completed as a successful session")
 	}
-}
-
-func TestWebSocketStalledFrameInjectionCancelsWithoutClosingStream(t *testing.T) {
-	engine, store := testEngine(t, Config{})
-	client, server, done := webSocketTestSession(t, engine, "")
-	// Declare a real masked binary frame, but withhold its four payload bytes.
-	// The forwarding pump holds that direction's write admission while waiting
-	// for the missing bytes, so cancellation must also cover acquiring it.
-	writeDone := make(chan error, 1)
-	go func() {
-		_, err := client.Write([]byte{0x82, 0x84, 1, 2, 3, 4})
-		writeDone <- err
-	}()
-	frame, err := readWebSocketFrame(server, true, false)
-	if err != nil || frame.length != 4 || frame.opcode != webSocketBinary {
-		t.Fatal("stalled frame header did not reach the original route", err)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	injected := make(chan error, 1)
-	go func() {
-		injected <- engine.InjectStream(ctx, "00112233445566778899aabbccddeeff", "client", 1, []byte("cancelled"))
-	}()
-	select {
-	case err := <-injected:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("stalled-frame injection cancellation returned %v", err)
-		}
-	case <-time.After(time.Second):
-		cancel()
-		t.Fatal("injection cancellation waited for the source frame payload")
-	}
-	cancel()
-	// The opposite direction stays usable while the first frame is still held.
-	go func() { writeDone <- webSocketTestWrite(server, webSocketText, true, false, false, []byte("opposite")) }()
-	opposite, payload, err := webSocketTestRead(client, false, false)
-	if err != nil || opposite.opcode != webSocketText || string(payload) != "opposite" {
-		t.Fatal("queued injection cancellation closed the opposite direction", err)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_, err := client.Write([]byte{0 ^ 1, 255 ^ 2, 1 ^ 3, 2 ^ 4})
-		writeDone <- err
-	}()
-	var decoded bytes.Buffer
-	if err := readWebSocketPayload(context.Background(), server, frame, nil, &decoded); err != nil ||
-		!bytes.Equal(decoded.Bytes(), []byte{0, 255, 1, 2}) {
-		t.Fatal("cancelled injection corrupted the original stalled frame", err)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	waitWebSocketMessages(t, store, 2)
-	finishWebSocketTestSession(t, client, server, done)
 }

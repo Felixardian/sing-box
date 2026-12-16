@@ -19,7 +19,7 @@ func TestSlowUploadStillRewritesAfterFormerBodyDeadline(t *testing.T) {
 		_, _ = w.Write(body)
 	}))
 	defer origin.Close()
-	e, _ := testEngine(t, Config{})
+	e := testEngine(t)
 	e.rewrite = rewriteProgram(t, `{"body_rewrite":[{"pattern":".","phase":"request","regex":"old","replacement":"new"}]}`).RewriteProgram
 	client := debugClient(t, e, origin.Listener.Addr().String())
 	client.Timeout = 25 * time.Second

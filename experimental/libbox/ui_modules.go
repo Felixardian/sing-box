@@ -511,28 +511,6 @@ func moduleChild(parent moduleObject, key string) moduleObject {
 	return child
 }
 
-func DescribeModule(moduleJSON string) (string, error) {
-	value, err := decodeModuleJSON([]byte(moduleJSON))
-	if err != nil {
-		return "", err
-	}
-	if _, ok := value.(moduleObject); !ok {
-		return "", fmt.Errorf("module storage must be an object")
-	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	var source option.ModuleOptions
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&source); err != nil {
-		return "", err
-	}
-	data, err := json.Marshal(readModule(source))
-	return string(data), err
-}
-
 func DescribeProfileModule(content, id string) (string, error) {
 	ctx := baseContext(nil)
 	stored, err := parseConfig(ctx, content)

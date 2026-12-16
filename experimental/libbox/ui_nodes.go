@@ -649,27 +649,6 @@ func uiNodeFind(root *uiNodeObject, tag string) (string, int) {
 	return "", -1
 }
 
-// GetUINode returns a configuration node for editing as {"endpoint","content"}.
-func GetUINode(config, tag string) (*StringBox, error) {
-	root, err := uiNodeDecodeObject(config)
-	if err != nil {
-		return nil, err
-	}
-	key, index := uiNodeFind(root, tag)
-	if index < 0 {
-		return nil, E.New("node not found: ", tag)
-	}
-	content, err := uiNodeEncode(root.list(key)[index], true)
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := uiNodeEncode(uiNodeOf("endpoint", key == "endpoints", "content", content), false)
-	if err != nil {
-		return nil, err
-	}
-	return wrapString(encoded), nil
-}
-
 // SetUIConfigNode replaces an outbound or endpoint a configuration defines
 // and carries a new name to every place that used the old one.
 func SetUIConfigNode(config, tag, node string) (*StringBox, error) {

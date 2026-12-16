@@ -129,7 +129,7 @@ type bodyStep struct {
 
 // RewriteProgram is immutable and can be shared by concurrent HTTP/2 streams.
 type RewriteProgram struct {
-	scope        Config
+	scope        scope
 	limit        int64
 	requestLimit int64
 	headers      []compiledRule[HeaderRewrite]
@@ -166,7 +166,7 @@ func CompileRewrite(c *RewriteConfig) (*RewriteProgram, error) {
 	if err != nil {
 		return nil, err
 	}
-	scope := Config{Ports: append([]uint16(nil), c.Ports...), Packages: append([]string(nil), c.Packages...)}
+	scope := scope{ports: append([]uint16(nil), c.Ports...), packages: append([]string(nil), c.Packages...)}
 	if err := scope.validate(); err != nil {
 		return nil, fmt.Errorf("http_rewrite scope: %w", err)
 	}

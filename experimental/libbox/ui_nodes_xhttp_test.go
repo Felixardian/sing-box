@@ -176,7 +176,7 @@ func TestUINodeXHTTPEncryptionConfigAndSubscription(t *testing.T) {
 		if repeated.Config != updated.Config || repeated.Tags != updated.Tags || repeated.Skipped != 0 {
 			t.Error("repeated XHTTP source accumulated nodes or changed fields")
 		}
-		legacy, err := UpdateUISubscriptionNodes(updated.Config, content)
+		legacy, err := updateSubscriptionNodesForTest(updated.Config, content)
 		if err != nil || legacy == nil {
 			t.Errorf("supported XHTTP source was rejected by the legacy update: %v", err)
 		}

@@ -23,9 +23,9 @@ import (
 	"time"
 )
 
-func mitmEngine(t *testing.T, config Config) (*Engine, *Store, *x509.CertPool) {
+func mitmEngine(t *testing.T) (*Engine, *x509.CertPool) {
 	t.Helper()
-	e, store := testEngine(t, config)
+	e := testEngine(t)
 	e.mitm = &MITMConfig{Enabled: true, Hosts: []string{"origin.test"}}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -43,7 +43,7 @@ func mitmEngine(t *testing.T, config Config) (*Engine, *Store, *x509.CertPool) {
 	if !pool.AppendCertsFromPEM([]byte(pem)) {
 		t.Fatal("invalid generated CA")
 	}
-	return e, store, pool
+	return e, pool
 }
 
 // The origin certificate is constructed independently of the MITM issuer.
@@ -162,7 +162,7 @@ func TestMITMHTTP1AndHTTP2UseVerifiedConnectionAndPreserveMessages(t *testing.T)
 				origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: version, MaxVersion: version}
 				origin.StartTLS()
 				defer origin.Close()
-				e, store, ca := mitmEngine(t, Config{BodyLimit: 64})
+				e, ca := mitmEngine(t)
 				e.mitm.H2 = h2
 				client, dials := mitmClient(t, e, origin.Listener.Addr().String(), ca, roots, h2)
 				for i := 0; i < 2; i++ {
@@ -186,40 +186,6 @@ func TestMITMHTTP1AndHTTP2UseVerifiedConnectionAndPreserveMessages(t *testing.T)
 				if dials.Load() != 1 {
 					t.Fatalf("verified connection was discarded/replaced: %d dials", dials.Load())
 				}
-				items := waitComplete(t, store, 2)
-				if items[0].ID == items[1].ID {
-					t.Fatal("HTTPS requests on one connection shared an exchange ID")
-				}
-				for _, item := range items {
-					detail, err := store.detailWithBodies(item.ID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if detail.Metadata.ConnectionID != "mitm-client-1" || detail.Metadata.CaptureSource != "MITM" || detail.Metadata.Outbound != "selected-route" || detail.Metadata.UID != 1234 {
-						t.Fatal("original route or owner lost")
-					}
-					if detail.Metadata.TLS == nil || detail.Metadata.TLS.UpstreamVersion != tlsVersion(version) || len(detail.Metadata.TLS.UpstreamCertificate) != 64 {
-						t.Fatal("missing negotiated TLS metadata")
-					}
-					if len(detail.RequestBody) != 64 || len(detail.ResponseBody) != 64 || !detail.Response.BodyTruncated || !detail.Response.BodyComplete {
-						t.Fatal("stream limit or completion lost")
-					}
-					if len(detail.Response.Trailers) != 1 || detail.Response.Trailers[0].Value != "0" {
-						t.Fatal("trailer not captured")
-					}
-					if len(detail.Request.Trailers) != 1 || detail.Request.Trailers[0].Value != "complete" {
-						t.Fatal("request trailer not captured")
-					}
-					count := 0
-					for _, h := range detail.Response.Headers {
-						if strings.EqualFold(h.Name, "Set-Cookie") {
-							count++
-						}
-					}
-					if count != 2 {
-						t.Fatal("duplicate cookies lost")
-					}
-				}
 			})
 		}
 	}
@@ -241,7 +207,7 @@ func TestMITMRejectsUntrustedExpiredAndWrongNameBeforePresentingCA(t *testing.T)
 			origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 			origin.StartTLS()
 			defer origin.Close()
-			e, store, ca := mitmEngine(t, Config{})
+			e, ca := mitmEngine(t)
 			client, _ := mitmClient(t, e, origin.Listener.Addr().String(), ca, roots, false)
 			var sawCertificate atomic.Bool
 			client.Transport.(*http.Transport).TLSClientConfig.VerifyConnection = func(tls.ConnectionState) error { sawCertificate.Store(true); return nil }
@@ -251,10 +217,6 @@ func TestMITMRejectsUntrustedExpiredAndWrongNameBeforePresentingCA(t *testing.T)
 			}
 			if sawCertificate.Load() || requests.Load() != 0 {
 				t.Fatal("unverified upstream received traffic or a trusted local certificate was presented")
-			}
-			item := waitComplete(t, store, 1)[0]
-			if !strings.Contains(item.Error, "Upstream TLS") || !item.DomainOnly || item.Method != "TLS" {
-				t.Fatalf("incorrect TLS failure record: %+v", item)
 			}
 			if e.tlsFailed.Load() != 1 || e.plaintextConnections.Load() != 0 {
 				t.Fatal("handshake failure reported as decrypted")
@@ -269,15 +231,12 @@ func TestMITMClientPinningFailureClosesVerifiedUpstream(t *testing.T) {
 	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	origin.StartTLS()
 	defer origin.Close()
-	e, store, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.mitm.SkipServerCertVerify = true
 	client, _ := mitmClient(t, e, origin.Listener.Addr().String(), ca, roots, false)
 	client.Transport.(*http.Transport).TLSClientConfig.VerifyConnection = func(tls.ConnectionState) error { return errors.New("certificate pin mismatch") }
 	if _, err := client.Get("https://origin.test/"); err == nil || !strings.Contains(err.Error(), "certificate pin mismatch") {
 		t.Fatal("client pinning failure was bypassed or replaced by a transport timeout", err)
-	}
-	if item := waitComplete(t, store, 1)[0]; !strings.Contains(item.Error, "Client TLS") {
-		t.Fatalf("wrong phase: %+v", item)
 	}
 	e.Close()
 }
@@ -285,12 +244,11 @@ func TestMITMClientPinningFailureClosesVerifiedUpstream(t *testing.T) {
 func TestMITMSelectionReplaysUnselectedAndNonHTTPClientHello(t *testing.T) {
 	for _, kind := range []string{"empty-list", "unselected", "non-http", "h2-disabled", "h2-disabled-tcp"} {
 		t.Run(kind, func(t *testing.T) {
-			config := Config{}
 			protos := []string{"http/1.1"}
 			if kind == "non-http" {
 				protos = []string{"mqtt"}
 			}
-			e, store, _ := mitmEngine(t, config)
+			e, _ := mitmEngine(t)
 			if strings.HasPrefix(kind, "h2-disabled") {
 				protos = []string{"h2"}
 				e.mitm.H2 = false
@@ -325,7 +283,7 @@ func TestMITMSelectionReplaysUnselectedAndNonHTTPClientHello(t *testing.T) {
 				!strings.Contains(metadata.ProcessingReason, "HTTP/2 MITM is disabled")) {
 				t.Fatal("HTTP/2-only passthrough changed ALPN or lost its reason")
 			}
-			if store.Page(1, "").Total != 0 || e.tlsOpened.Load() != 0 {
+			if e.tlsOpened.Load() != 0 {
 				t.Fatal("bypassed traffic was intercepted")
 			}
 		})
@@ -362,7 +320,7 @@ func TestMITMHTTP2ConcurrentStreamsCancellationAndAuthority(t *testing.T) {
 	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	origin.StartTLS()
 	defer origin.Close()
-	e, store, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.mitm.H2 = true
 	client, dials := mitmClient(t, e, origin.Listener.Addr().String(), ca, roots, true)
 	client.Transport.(*http.Transport).MaxConnsPerHost = 1
@@ -425,48 +383,13 @@ func TestMITMHTTP2ConcurrentStreamsCancellationAndAuthority(t *testing.T) {
 	if originCalls.Load() != parallel+1 || dials.Load() != dialsBeforeReject {
 		t.Fatal("rejected authority reached the origin or opened another upstream connection")
 	}
-	items := waitComplete(t, store, parallel+2)
-	rejectedPage := store.Page(1, "excluded.test")
-	if rejectedPage.Total != 1 || len(rejectedPage.Items) != 1 || rejectedPage.Items[0].Status != http.StatusMisdirectedRequest {
-		t.Fatalf("rejected authority did not retain its local response: %+v", rejectedPage)
-	}
-	rejected, err := store.detailWithBodies(rejectedPage.Items[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rejected.Metadata.Host != "excluded.test" || rejected.Metadata.Port != 443 ||
-		rejected.Metadata.TLS == nil || rejected.Metadata.TLS.ServerName != "origin.test" ||
-		rejected.Request.Method != http.MethodGet || rejected.Request.URL != "https://excluded.test/private" ||
-		rejected.Request.Protocol != result.Proto || headerValue(rejected.Request, "Host") != "excluded.test" ||
-		rejected.Request.BodyBytes != 0 || len(rejected.RequestBody) != 0 ||
-		rejected.Response.Status != http.StatusMisdirectedRequest || rejected.Response.Protocol != result.Proto ||
-		!rejected.Complete || !rejected.Response.BodyComplete || rejected.Response.BodyTruncated ||
-		rejected.Response.BodyBytes != int64(len(rejectedBody)) || rejected.Response.CapturedBytes != int64(len(rejectedBody)) ||
-		string(rejected.ResponseBody) != string(rejectedBody) ||
-		headerValue(rejected.Response, "Content-Type") != result.Header.Get("Content-Type") ||
-		!strings.Contains(string(rejectedBody), "own TLS connection") || !strings.Contains(rejected.Error, "authority differs") {
-		t.Fatalf("rejected authority changed its request, TLS origin or returned response: %+v", rejected)
-	}
-	ids := make(map[string]bool)
-	for _, item := range items {
-		detail, err := store.detailWithBodies(item.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ids[item.ID] || detail.Metadata.ConnectionID != "mitm-client-1" {
-			t.Fatalf("HTTP/2 streams lost their independent IDs or shared connection: %+v", detail)
-		}
-		ids[item.ID] = true
-		if strings.HasSuffix(item.URL, "/waiting") {
-			if detail.Response.BodyComplete || !strings.Contains(string(detail.ResponseBody), "partial") {
-				t.Fatal("cancelled stream lost incomplete body")
-			}
-		}
+	if !strings.Contains(string(rejectedBody), "own TLS connection") {
+		t.Fatalf("rejected authority body changed: %q", rejectedBody)
 	}
 }
 
 func TestMITMStopCancelsAnUpstreamHandshake(t *testing.T) {
-	e, _, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	clientSide, inbound := net.Pipe()
 	upstream, origin := net.Pipe()
 	defer origin.Close()
@@ -474,7 +397,7 @@ func TestMITMStopCancelsAnUpstreamHandshake(t *testing.T) {
 	entered := make(chan struct{})
 	if !e.Handle(context.Background(), inbound, Metadata{Host: "origin.test", Port: 443, Protocol: "tls"},
 		func(context.Context) (net.Conn, error) { close(entered); return upstream, nil }, x509.NewCertPool(), nil) {
-		t.Fatal("not captured")
+		t.Fatal("not processed")
 	}
 	client := tls.Client(clientSide, &tls.Config{ServerName: "origin.test", RootCAs: ca})
 	finished := make(chan error, 1)
@@ -497,7 +420,7 @@ func TestMITMStopCancelsAnUpstreamHandshake(t *testing.T) {
 }
 
 func TestMITMQUICRequiresOptInNameAndApplicationMatch(t *testing.T) {
-	e, _, _ := mitmEngine(t, Config{})
+	e, _ := mitmEngine(t)
 	e.mitm = mitmConfig(t, `{"enabled":true,"block_quic":true,"hosts":["api.example.test"],"packages":["com.test"]}`)
 	for _, test := range []struct {
 		host     string
@@ -522,7 +445,7 @@ func TestMITMDialDeadlineAndConnectionLifetime(t *testing.T) {
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		_, _, _, err := dialUpstreamTLS(context.Background(), ctx, func(ctx context.Context) (net.Conn, error) {
+		_, err := dialUpstreamTLS(context.Background(), ctx, func(ctx context.Context) (net.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}, "origin.test", nil, nil, false)
@@ -552,6 +475,6 @@ func TestMITMDialDeadlineAndConnectionLifetime(t *testing.T) {
 			t.Fatal("route cancellation lost", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("detached HTTP dial outlived capture")
+		t.Fatal("detached HTTP dial outlived its route")
 	}
 }

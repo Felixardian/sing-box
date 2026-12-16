@@ -249,7 +249,7 @@ func TestSurgeJQRunsBeforeScriptsAndScriptExceptionsPreserveMessages(t *testing.
 			w.Header().Set("X-Original", "kept")
 			_, _ = io.WriteString(w, `{"ok":false}`)
 		}))
-		engine, saved := testEngine(t, Config{})
+		engine := testEngine(t)
 		engine.rewrite = rewriteProgram(t, `{"body_rewrite":[{"pattern":".","phase":"request","jq":".ok=true"},{"pattern":".","phase":"response","jq":".ok=true"}]}`).RewriteProgram
 		encoded, _ := json.Marshal(ScriptsConfig{HTTP: []HTTPScript{
 			{RewriteMatch: RewriteMatch{Pattern: "."}, Phase: "request", RequiresBody: true, Source: failure, TimeoutMS: 30},
@@ -266,10 +266,6 @@ func TestSurgeJQRunsBeforeScriptsAndScriptExceptionsPreserveMessages(t *testing.
 		response.Body.Close()
 		if err != nil || response.StatusCode != 200 || string(body) != `{"ok":true}` || response.Header.Get("X-Bad") != "" || response.Header.Get("X-Original") != "kept" {
 			t.Fatalf("failed response script changed response: %d %q %v", response.StatusCode, body, err)
-		}
-		detail, _ := saved.Detail(waitComplete(t, saved, 1)[0].ID)
-		if !strings.Contains(detail.Note, "script skipped") {
-			t.Fatal("missing script failure journal")
 		}
 		engine.Close()
 		origin.Close()
@@ -319,7 +315,7 @@ func TestSurgeBodySizeDefaultsAndNonstandardMockStatus(t *testing.T) {
 		}
 	}
 	for _, h2 := range []bool{false, true} {
-		engine, _, ca := mitmEngine(t, Config{})
+		engine, ca := mitmEngine(t)
 		engine.mitm = mitmConfig(t, `{"enabled":true,"hosts":["origin.test"]}`)
 		engine.mitm.H2 = h2
 		engine.rewrite = rewriteProgram(t, `{"map_local":[{"pattern":".","status":999,"data":"mock"}]}`).RewriteProgram

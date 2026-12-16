@@ -110,8 +110,6 @@ type scriptTaskKey struct {
 
 type compiledTask struct {
 	key        scriptTaskKey
-	panelName  string
-	panelAuto  bool
 	options    GenericScript
 	label      string
 	event      string
@@ -142,7 +140,7 @@ type compiledCron struct {
 }
 
 type ScriptProgram struct {
-	scope      Config
+	scope      scope
 	limit      int64
 	http       []compiledScript
 	stream     []compiledStreamScript
@@ -207,7 +205,7 @@ func CompileScripts(c *ScriptsConfig, location *time.Location) (*ScriptProgram, 
 	if err != nil {
 		return nil, err
 	}
-	scope := Config{Ports: append([]uint16(nil), c.Ports...), Packages: append([]string(nil), c.Packages...)}
+	scope := scope{ports: append([]uint16(nil), c.Ports...), packages: append([]string(nil), c.Packages...)}
 	if err := scope.validate(); err != nil {
 		return nil, fmt.Errorf("scripts scope: %w", err)
 	}

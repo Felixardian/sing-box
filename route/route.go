@@ -193,7 +193,6 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
 		onClose = registerInterrupt(chain, conn, onClose)
 	}
 	outbound := chain[len(chain)-1]
-	conn = wrapThrottledConn(ctx, conn, metadata)
 	var captured bool
 	conn, captured = r.routeHTTPDebug(ctx, conn, metadata, outbound, onClose)
 	if captured {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -86,24 +88,26 @@ func PrepareProcessing(directory string, mitm *MITMConfig, rewrite *RewriteConfi
 	}
 	managerMu.Lock()
 	defer managerMu.Unlock()
-	if err = openLocked(directory); err != nil {
+	if err = os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
 	if prepared.scripts != nil && prepared.scripts.needsStorage() {
-		if store.scriptStorage == nil {
-			store.scriptStorage, err = openScriptStore(filepath.Join(directory, "script-storage"))
+		if scriptStorage == nil {
+			scriptStorage, err = openScriptStore(filepath.Join(directory, "script-storage"))
 			if err != nil {
 				return nil, fmt.Errorf("script storage: %w", err)
 			}
+			scriptStorageDirectory = directory
+		} else if scriptStorageDirectory != directory {
+			return nil, errors.New("script storage has already been initialized at another path")
 		}
-		prepared.scripts.storage = store.scriptStorage
+		prepared.scripts.storage = scriptStorage
 	}
 	return prepared, nil
 }
 
 func newProcessingEngine(prepared *PreparedProcessing) *Engine {
-	engine := newEngine(Config{}, store)
-	engine.recording.Store(nil)
+	engine := newEngine(prepared.directory)
 	engine.rewrite, engine.mitm, engine.scripts, engine.ca = prepared.rewrite, prepared.mitm, prepared.scripts, prepared.ca
 	return engine
 }
@@ -189,12 +193,11 @@ func ActivateProcessing(prepared *PreparedProcessing, dial RewriteDialFunc, root
 				}
 			}
 		}
-		writeLog("info", "Profile MITM, HTTP rewrite and script settings applied; capture recording is off")
+		writeLog("info", "Profile MITM, HTTP rewrite and script settings applied")
 	}
 }
 
-// StopService ends all profile processing, script invocations and manual recording.
-// Stop controls recording only; it never restarts or duplicates cron schedules.
+// StopService ends all profile processing and script invocations.
 func StopService() {
 	managerMu.Lock()
 	defer managerMu.Unlock()
@@ -212,9 +215,9 @@ func StopService() {
 		profileProcessing.resources.Close()
 	}
 	profileProcessing = nil
+	scriptStorage, scriptStorageDirectory = nil, ""
 	if engine := active.Swap(nil); engine != nil {
 		engine.Close()
-		lastCaptureState = engine.captureState()
 		writeLog("info", "Service processing stopped; intercepted connections and script tasks closed")
 	}
 }

@@ -37,24 +37,24 @@ const (
 // sing-box proxy node. Device ID, API token and license never cross the binding.
 // The Android caller admits this direct variant only while its service is stopped.
 type UIWARPRegistrationTask struct {
-	probe *UIEgressProbe
+	probe *uiProbe
 	used  atomic.Bool
 }
 
 func NewUIWARPRegistrationTask() *UIWARPRegistrationTask {
-	return newUIWARPRegistrationTask(NewUIDirectEgressProbe())
+	return newUIWARPRegistrationTask(newUIDirectProbe())
 }
 
 // The running-service variant shares route admission, cancellation and teardown
-// with egress probes, and never falls back to the device network after failure.
+// with the probe set, and never falls back to the device network after failure.
 func (s *CommandServer) NewUIWARPRegistrationTask() (*UIWARPRegistrationTask, error) {
-	probe, err := s.NewUIEgressProbe()
+	probe, err := s.newUIServerProbe()
 	if err != nil {
 		return nil, err
 	}
 	return newUIWARPRegistrationTask(probe), nil
 }
-func newUIWARPRegistrationTask(probe *UIEgressProbe) *UIWARPRegistrationTask {
+func newUIWARPRegistrationTask(probe *uiProbe) *UIWARPRegistrationTask {
 	// Registration is non-idempotent and its authorization token belongs to
 	// this API origin. Return every redirect as a failed status without replay.
 	probe.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -116,7 +116,7 @@ type uiWARPDevice struct {
 // Behavior reference: Throne 48273be2 core/internal/warp. Both tunnels first
 // acquire a Curve25519 device identity. Retrying POST after an ambiguous
 // failure would create another device.
-func uiWARPRegisterDevice(ctx context.Context, probe *UIEgressProbe, api string) (*uiWARPDevice, *ecdh.PrivateKey, error) {
+func uiWARPRegisterDevice(ctx context.Context, probe *uiProbe, api string) (*uiWARPDevice, *ecdh.PrivateKey, error) {
 	wgKey, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("WARP: could not generate registration key")
@@ -151,7 +151,7 @@ func uiWARPRegisterDevice(ctx context.Context, probe *UIEgressProbe, api string)
 
 // MASQUE enrolls a P-256 key on the device acquired by the first API call.
 // RegisterWireGuard keeps that device's original Curve25519 key instead.
-func uiWARPRegister(ctx context.Context, probe *UIEgressProbe, api, name string, httpVersion int32) (string, error) {
+func uiWARPRegister(ctx context.Context, probe *uiProbe, api, name string, httpVersion int32) (string, error) {
 	registered, _, err := uiWARPRegisterDevice(ctx, probe, api)
 	if err != nil {
 		return "", err
@@ -241,7 +241,7 @@ func uiWARPRegister(ctx context.Context, probe *UIEgressProbe, api, name string,
 	return string(content), nil
 }
 
-func uiWARPRegisterWireGuard(ctx context.Context, probe *UIEgressProbe, api, name string) (string, error) {
+func uiWARPRegisterWireGuard(ctx context.Context, probe *uiProbe, api, name string) (string, error) {
 	registered, key, err := uiWARPRegisterDevice(ctx, probe, api)
 	if err != nil {
 		return "", err
@@ -340,7 +340,7 @@ func uiWARPDeviceID(value string) bool {
 	}
 	return true
 }
-func uiWARPCall(ctx context.Context, probe *UIEgressProbe, link, method, token string, body any, phase string) (*uiWARPDevice, error) {
+func uiWARPCall(ctx context.Context, probe *uiProbe, link, method, token string, body any, phase string) (*uiWARPDevice, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -353,7 +353,7 @@ func uiWARPCall(ctx context.Context, probe *UIEgressProbe, link, method, token s
 	}
 	// Egress's route dialer needs the original request context even when the
 	// HTTP transport detaches the dial context for connection pooling.
-	requestCtx := context.WithValue(ctx, uiEgressRequestContextKey{}, ctx)
+	requestCtx := context.WithValue(ctx, uiProbeRequestContextKey{}, ctx)
 	request, err := http.NewRequestWithContext(requestCtx, method, link, bytes.NewReader(content))
 	if err != nil {
 		return nil, fmt.Errorf("WARP %s: invalid API request", phase)

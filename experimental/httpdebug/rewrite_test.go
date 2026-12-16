@@ -93,7 +93,7 @@ func TestRewritePipelineAndRecordedMessages(t *testing.T) {
 		_ = writer.Close()
 	}))
 	defer origin.Close()
-	e, store := testEngine(t, Config{})
+	e := testEngine(t)
 	e.rewrite = rewriteProgram(t, `{"enabled":true,"header_rewrite":[{"pattern":"original$","phase":"request","operation":"add","header":"X-Add","value":"two"},{"pattern":"original$","phase":"request","operation":"delete","header":"Cookie"},{"pattern":"original$","phase":"request","operation":"replace_regex","header":"User-Agent","regex":"old","replacement":"new"},{"pattern":"original$","phase":"response","operation":"add","header":"X-Response","value":"rewritten"}],"url_rewrite":[{"pattern":"^http://example.test/original$","action":"header","replacement":"http://example.test/changed"}],"body_rewrite":[{"pattern":"original$","phase":"request","regex":"old","replacement":"static"},{"pattern":"original$","phase":"response","regex":"old","replacement":"new"}]}`).RewriteProgram
 	e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":"original$","phase":"request","requires_body":true,"source":"$done({body: $request.body + '-script'});"},{"pattern":"original$","phase":"response","requires_body":true,"full_headers":true,"source":"$response.headers.push({field:'X-Script',value:$request.id}); $done({status:202, headers:$response.headers, body:$response.body + '-script'}); throw new Error('after done');"}]}`)
 	client := debugClient(t, e, origin.Listener.Addr().String())
@@ -113,21 +113,15 @@ func TestRewritePipelineAndRecordedMessages(t *testing.T) {
 	if response.Header.Get("Content-Encoding") != "" || response.Header.Get("ETag") != "" || len(response.Header.Values("Set-Cookie")) != 2 || response.Header.Get("X-Response") != "rewritten" {
 		t.Fatalf("response headers: %v", response.Header)
 	}
-	items := waitComplete(t, store, 1)
-	detail, err := store.detailWithBodies(items[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(detail.RequestBody) != "static-script" || string(detail.ResponseBody) != "new-script" || detail.OriginalURL != "http://example.test/original" || detail.Request.URL != "http://example.test/changed" || response.Header.Get("X-Script") != detail.ID {
-		t.Fatalf("incorrect capture after rewrite: %+v", detail)
+	if response.Header.Get("X-Script") == "" {
+		t.Fatal("script request id missing from response header")
 	}
 }
 
-func TestRewriteHTTPSOfflineMockAndRecordingOff(t *testing.T) {
+func TestRewriteHTTPSOfflineMock(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "http1", true: "http2"}[h2], func(t *testing.T) {
-			e, store, ca := mitmEngine(t, Config{})
-			e.recording.Store(nil)
+			e, ca := mitmEngine(t)
 			e.rewrite = rewriteProgram(t, `{"enabled":true,"map_local":[{"pattern":"/static$","status":201,"data":"local","headers":[{"name":"Set-Cookie","value":"a=1"},{"name":"Set-Cookie","value":"b=2"}]}]}`).RewriteProgram
 			e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":"/dynamic$","phase":"request","source":"$done({response:{status:202,headers:{'Content-Type':'application/json'},body:JSON.stringify({method:$request.method})}});"}]}`)
 			e.mitm = mitmConfig(t, `{"enabled":true,"hosts":["origin.test"]}`)
@@ -150,8 +144,8 @@ func TestRewriteHTTPSOfflineMockAndRecordingOff(t *testing.T) {
 					t.Fatalf("dynamic mock: %d %q", response.StatusCode, body)
 				}
 			}
-			if dials.Load() != 0 || store.Page(10, "").Total != 0 {
-				t.Fatal("offline mock dialed an origin or silently enabled recording")
+			if dials.Load() != 0 {
+				t.Fatal("offline mock dialed an origin")
 			}
 		})
 	}
@@ -169,7 +163,7 @@ func TestRewriteRemoteUsesMappedDialAndVerifiesTLS(t *testing.T) {
 	defer origin.Close()
 	for _, trusted := range []bool{true, false} {
 		t.Run(map[bool]string{true: "trusted", false: "untrusted"}[trusted], func(t *testing.T) {
-			e, store := testEngine(t, Config{})
+			e := testEngine(t)
 			content, _ := json.Marshal(map[string]any{"enabled": true, "map_remote": []any{map[string]any{"pattern": "^http://example.test/(.*)", "replacement": origin.URL + "/$1"}}})
 			e.rewrite = rewriteProgram(t, string(content)).RewriteProgram
 			var originalDials, mappedDials atomic.Int32
@@ -215,14 +209,6 @@ func TestRewriteRemoteUsesMappedDialAndVerifiesTLS(t *testing.T) {
 			if originalDials.Load() != 0 || mappedDials.Load() != 1 {
 				t.Fatalf("wrong dialers: %d/%d", originalDials.Load(), mappedDials.Load())
 			}
-			detail, err := store.detailWithBodies(waitComplete(t, store, 1)[0].ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if detail.Metadata.ConnectionID != "original-client" || !strings.HasPrefix(detail.OriginalURL, "http://example.test/") ||
-				!strings.HasPrefix(detail.Request.URL, origin.URL+"/") {
-				t.Fatalf("rewriting lost the original connection association: %+v", detail)
-			}
 		})
 	}
 	if received.Load() != 1 {
@@ -250,7 +236,7 @@ func TestRewriteOversizedAndStreamingResponsesAreUnchanged(t *testing.T) {
 				_, _ = w.Write(body)
 			}))
 			defer origin.Close()
-			e, store := testEngine(t, Config{})
+			e := testEngine(t)
 			e.rewrite = rewriteProgram(t, `{"enabled":true,"max_body_bytes":128,"body_rewrite":[{"pattern":".","phase":"response","regex":"old","replacement":"new"}]}`).RewriteProgram
 			e.scripts = scriptProgram(t, `{"enabled":true,"max_body_bytes":128,"http":[{"pattern":".","phase":"response","requires_body":true,"source":"$done({body:'bad'});"}]}`)
 			client := debugClient(t, e, origin.Listener.Addr().String())
@@ -263,10 +249,6 @@ func TestRewriteOversizedAndStreamingResponsesAreUnchanged(t *testing.T) {
 			response.Body.Close()
 			if err != nil || !bytes.Equal(body, got) {
 				t.Fatalf("passthrough corrupted %s: got %d, expected %d: %v", encoding, len(got), len(body), err)
-			}
-			detail, _ := store.detailWithBodies(waitComplete(t, store, 1)[0].ID)
-			if !strings.Contains(detail.Note, "skipped") {
-				t.Fatalf("missing skip reason: %s", detail.Note)
 			}
 		})
 	}
@@ -382,24 +364,14 @@ func TestRewriteReplacementLimitsAndGroups(t *testing.T) {
 	}
 }
 
-func TestRewriteLifecycleKeepsRulesWhenRecordingStops(t *testing.T) {
+func TestRewriteLifecycleStatusAndStopService(t *testing.T) {
 	StopService()
-	managerMu.Lock()
-	previousStore, previousState := store, lastCaptureState
-	store, lastCaptureState = nil, State{}
-	managerMu.Unlock()
-	t.Cleanup(func() {
-		StopService()
-		managerMu.Lock()
-		store, lastCaptureState = previousStore, previousState
-		managerMu.Unlock()
-	})
+	t.Cleanup(StopService)
 	var config RewriteConfig
 	if err := json.Unmarshal([]byte(`{"enabled":true,"map_local":[{"pattern":".","data":"profile"}]}`), &config); err != nil {
 		t.Fatal(err)
 	}
-	directory := t.TempDir()
-	prepared, err := PrepareProcessing(directory, nil, &config, nil, "", nil, "UTC")
+	prepared, err := PrepareProcessing(t.TempDir(), nil, &config, nil, "", nil, "UTC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,16 +382,6 @@ func TestRewriteLifecycleKeepsRulesWhenRecordingStops(t *testing.T) {
 	if state := Status(); !state.RewriteActive || state.Active || state.RewriteRules != 1 {
 		t.Fatalf("profile status: %+v", state)
 	}
-	if err = Start(directory, `{}`, "", nil); err != nil {
-		t.Fatal(err)
-	}
-	if state := Status(); !state.RewriteActive || !state.Active {
-		t.Fatalf("recording replaced profile rules: %+v", state)
-	}
-	Stop()
-	if state := Status(); !state.RewriteActive || state.Active || Current() == nil {
-		t.Fatalf("stopping recording stopped rules: %+v", state)
-	}
 	client := debugClient(t, Current(), "127.0.0.1:1")
 	response, err := client.Get("http://example.test/mock")
 	if err != nil {
@@ -428,7 +390,7 @@ func TestRewriteLifecycleKeepsRulesWhenRecordingStops(t *testing.T) {
 	body, err := io.ReadAll(response.Body)
 	response.Body.Close()
 	if err != nil || string(body) != "profile" {
-		t.Fatalf("rules inactive after recording stopped: %q %v", body, err)
+		t.Fatalf("rules inactive: %q %v", body, err)
 	}
 	StopService()
 	if Current() != nil || Status().RewriteActive || Status().Active {

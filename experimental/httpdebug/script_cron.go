@@ -89,7 +89,7 @@ func (r *cronRunner) runDue(now time.Time) {
 		}
 		r.pending[i] = true
 		r.wg.Add(1)
-		_, err := r.tasks.start(r.ctx, cronTask(job), false, func() {
+		_, err := r.tasks.start(r.ctx, cronTask(job), func() {
 			r.mu.Lock()
 			r.pending[i] = false
 			r.mu.Unlock()
@@ -107,7 +107,7 @@ func (r *cronRunner) runDue(now time.Time) {
 
 func (r *cronRunner) run(job compiledCron) error {
 	_, err := runTaskScript(r.ctx, cronTask(job), r.program.limit,
-		scriptEnvironment{dial: r.dial, roots: r.roots, storage: r.program.storage, resources: r.program.resources}, false)
+		scriptEnvironment{dial: r.dial, roots: r.roots, storage: r.program.storage, resources: r.program.resources})
 	return err
 }
 

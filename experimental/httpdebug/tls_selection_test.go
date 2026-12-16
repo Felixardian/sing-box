@@ -23,7 +23,7 @@ func occupyConnections(t *testing.T, e *Engine, count int) {
 }
 
 func TestMoreThan32ConnectionsRemainIntercepted(t *testing.T) {
-	e, _, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.rewrite = rewriteProgram(t, `{"enabled":true,"map_local":[{"pattern":".","data":"intercepted"}]}`).RewriteProgram
 	occupyConnections(t, e, 48)
 	raw, inbound, err := mitmTCPPair(context.Background())
@@ -37,7 +37,7 @@ func TestMoreThan32ConnectionsRemainIntercepted(t *testing.T) {
 	handshake := make(chan error, 1)
 	go func() { handshake <- client.Handshake() }()
 	conn, metadata, selected := e.SelectTLS(context.Background(), inbound, Metadata{Host: "old-mapping.test", Port: 443, Protocol: "tls"})
-	if !selected || e.captureState().Connections != 49 {
+	if !selected || e.processingState().Connections != 49 {
 		t.Fatal("selected ClientHello was not tracked")
 	}
 	defer conn.Close()
@@ -56,7 +56,7 @@ func TestMoreThan32ConnectionsRemainIntercepted(t *testing.T) {
 	}
 	body, err := io.ReadAll(response.Body)
 	response.Body.Close()
-	if err != nil || string(body) != "intercepted" || e.captureState().Connections != 49 {
+	if err != nil || string(body) != "intercepted" || e.processingState().Connections != 49 {
 		t.Fatalf("selected flow lost its processing: %q %v", body, err)
 	}
 	plain := debugClient(t, e, "127.0.0.1:1")
@@ -76,7 +76,7 @@ func TestMoreThan32ConnectionsRemainIntercepted(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("service shutdown blocked after TLS selection was handed to the engine")
 	}
-	if e.captureState().Connections != 0 {
+	if e.processingState().Connections != 0 {
 		t.Fatal("service shutdown retained intercepted connections")
 	}
 }
@@ -84,7 +84,7 @@ func TestMoreThan32ConnectionsRemainIntercepted(t *testing.T) {
 func TestAbandonedTLSSelectionEndsOnCloseCancelAndStop(t *testing.T) {
 	for _, boundary := range []string{"close", "cancel", "service"} {
 		t.Run(boundary, func(t *testing.T) {
-			e, _, ca := mitmEngine(t, Config{})
+			e, ca := mitmEngine(t)
 			raw, inbound, err := mitmTCPPair(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -117,7 +117,7 @@ func TestAbandonedTLSSelectionEndsOnCloseCancelAndStop(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("abandoned selection prevented service shutdown")
 			}
-			if e.captureState().Connections != 0 {
+			if e.processingState().Connections != 0 {
 				t.Fatal("TLS selection leaked")
 			}
 			if err = <-done; err == nil {

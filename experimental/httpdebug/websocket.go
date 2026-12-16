@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net"
@@ -300,8 +299,6 @@ func (e *Engine) serveWebSocket(parent context.Context, client net.Conn, clientR
 			"client": newWebSocketWriter(upstream, ctx, cancel, true),
 			"server": newWebSocketWriter(client, ctx, cancel, false),
 		}}
-	unregister := e.registerStream(metadata.StreamID, webSocketStreamKind, session.inject)
-	defer unregister()
 	results := make(chan webSocketPumpResult, 2)
 	go func() { results <- session.pump(clientReader, "client", compression.enabled, compression.client) }()
 	go func() { results <- session.pump(upstream, "server", compression.enabled, compression.server) }()
@@ -361,7 +358,6 @@ func (s *webSocketSession) inject(ctx context.Context, direction string, body []
 	if err := writer.send(ctx, opcode, bytes.NewReader(body), int64(len(body))); err != nil {
 		return err
 	}
-	s.engine.recordStreamMessage(s.metadata, webSocketStreamKind, direction, opcode, body, injected, false)
 	return nil
 }
 
@@ -409,42 +405,27 @@ func (w *webSocketPayloadWriter) Write(data []byte) (int, error) {
 	return n, err
 }
 
-type webSocketRecordingWriter struct {
-	store    *Store
-	id       string
-	response bool
-}
-
-func (w *webSocketRecordingWriter) Write(data []byte) (int, error) {
-	w.store.appendBody(w.id, w.response, data)
-	return len(data), nil
-}
-
 func (s *webSocketSession) beginMessage(direction string, frame webSocketFrame, config webSocketCompressionDirection, dictionary []byte, forceProcessing bool) (*webSocketMessage, error) {
 	e := s.engine
 	metadata := s.metadata
-	metadata.Direction, metadata.Opcode = direction, frame.opcode
 	message := &webSocketMessage{ctx: s.ctx, opcode: frame.opcode, compressed: frame.compressed,
 		runScript: e.streamMessageNeedsBody(s.ctx, metadata, webSocketStreamKind, direction)}
 	message.processing = message.runScript || forceProcessing
-	message.id = e.beginWebSocketRecord(metadata, s.request)
-	var output io.Writer = &webSocketRecordingWriter{store: e.store, id: message.id, response: direction == "server"}
+	message.id = newStreamID()
+	var output io.Writer = io.Discard
 	if message.processing {
 		var err error
-		message.wire, err = os.CreateTemp(e.store.directory, "websocket-wire-*.tmp")
+		message.wire, err = os.CreateTemp(e.directory, "websocket-wire-*.tmp")
 		if err != nil {
-			e.finishWebSocketRecord(message.id, direction, err)
 			return nil, err
 		}
-		message.payload, err = os.CreateTemp(e.store.directory, "websocket-payload-*.tmp")
+		message.payload, err = os.CreateTemp(e.directory, "websocket-payload-*.tmp")
 		if err != nil {
 			message.cleanup(err)
-			e.finishWebSocketRecord(message.id, direction, err)
 			return nil, err
 		}
 		output = message.payload
 	} else if err := s.writers[direction].beginRaw(); err != nil {
-		e.finishWebSocketRecord(message.id, direction, err)
 		return nil, err
 	}
 	message.sink = &webSocketPayloadWriter{ctx: s.ctx, writer: output, text: frame.opcode == webSocketText}
@@ -511,7 +492,6 @@ func (s *webSocketSession) pump(reader io.Reader, direction string, compression 
 	diverged := false
 	defer func() {
 		if message != nil {
-			s.engine.finishWebSocketRecord(message.id, direction, result.err)
 			message.cleanup(result.err)
 			writer.endRaw()
 		}
@@ -543,7 +523,6 @@ func (s *webSocketSession) pump(reader io.Reader, direction string, compression 
 			}
 			if frame.opcode == webSocketClose {
 				if message != nil {
-					s.engine.finishWebSocketRecord(message.id, direction, io.ErrUnexpectedEOF)
 					message.cleanup(io.ErrUnexpectedEOF)
 					message = nil
 					writer.endRaw()
@@ -594,7 +573,6 @@ func (s *webSocketSession) pump(reader io.Reader, direction string, compression 
 		if message.processing {
 			diverged, err = s.processMessage(direction, message, diverged)
 		}
-		s.engine.finishWebSocketRecord(message.id, direction, err)
 		message.cleanup(err)
 		message = nil
 		writer.endRaw()
@@ -608,7 +586,6 @@ func (s *webSocketSession) pump(reader io.Reader, direction string, compression 
 func (s *webSocketSession) processMessage(direction string, message *webSocketMessage, diverged bool) (bool, error) {
 	e := s.engine
 	metadata := s.metadata
-	metadata.Direction, metadata.Opcode = direction, message.opcode
 	metadata.messageID = message.id
 	limit := e.streamMessageBodyLimit(s.ctx, metadata, webSocketStreamKind, direction)
 	var processed streamResult
@@ -616,7 +593,7 @@ func (s *webSocketSession) processMessage(direction string, message *webSocketMe
 	if !message.runScript {
 		// This message only needs reframing after a previous compression rewrite.
 	} else if limit > 0 && message.sink.size > limit {
-		e.store.addNote(message.id, "WebSocket script skipped: message exceeds its configured body limit")
+		writeLog("debug", "WebSocket script skipped: message exceeds its configured body limit; stream="+metadata.StreamID)
 	} else {
 		if _, err := message.payload.Seek(0, io.SeekStart); err != nil {
 			return diverged, err
@@ -630,7 +607,6 @@ func (s *webSocketSession) processMessage(direction string, message *webSocketMe
 			if s.ctx.Err() != nil || errors.Is(err, errScriptAbort) {
 				return diverged, err
 			}
-			e.store.addNote(message.id, "WebSocket script failed; original message preserved: "+err.Error())
 			writeLog("warn", "WebSocket script; stream="+metadata.StreamID+": "+err.Error())
 			processed = streamResult{}
 		} else {
@@ -648,9 +624,7 @@ func (s *webSocketSession) processMessage(direction string, message *webSocketMe
 	if changed {
 		source, length = bytes.NewReader(processed.body), int64(len(processed.body))
 	}
-	if processed.drop {
-		e.store.markStreamResult(message.id, false, true)
-	} else {
+	if !processed.drop {
 		var err error
 		if changed || message.compressed && diverged {
 			err = s.writers[direction].send(s.ctx, message.opcode, source, length)
@@ -660,19 +634,6 @@ func (s *webSocketSession) processMessage(direction string, message *webSocketMe
 		if err != nil {
 			return diverged, err
 		}
-		if changed {
-			e.store.addNote(message.id, "WebSocket payload rewritten by script")
-			source = bytes.NewReader(processed.body)
-		} else {
-			source = io.NewSectionReader(message.payload, 0, message.sink.size)
-		}
-	}
-	if processed.drop {
-		source = io.NewSectionReader(message.payload, 0, message.sink.size)
-	}
-	if _, err := io.CopyBuffer(&webSocketRecordingWriter{store: e.store, id: message.id, response: direction == "server"},
-		&webSocketContextReader{ctx: s.ctx, reader: source}, make([]byte, 32*1024)); err != nil {
-		return diverged, err
 	}
 	for _, injection := range processed.inject {
 		if err := s.inject(s.ctx, injection.Direction, injection.Body, injection.Opcode, true); err != nil {
@@ -680,11 +641,6 @@ func (s *webSocketSession) processMessage(direction string, message *webSocketMe
 		}
 	}
 	return diverged, nil
-}
-
-func (e *Engine) beginWebSocketRecord(metadata Metadata, request *http.Request) string {
-	metadata.StreamURL = webSocketAddress(request)
-	return e.beginStreamMessage(metadata, webSocketStreamKind, metadata.Direction, metadata.Opcode, false, false)
 }
 
 func webSocketAddress(request *http.Request) string {
@@ -702,13 +658,4 @@ func webSocketAddress(request *http.Request) string {
 		target.Host = request.Host
 	}
 	return target.String()
-}
-
-func (e *Engine) finishWebSocketRecord(id, direction string, err error) {
-	if err != nil {
-		e.store.setError(id, fmt.Errorf("WebSocket message incomplete: %w", err))
-	} else {
-		e.store.bodyComplete(id, direction == "server")
-	}
-	e.store.finish(id)
 }

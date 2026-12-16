@@ -20,14 +20,6 @@ import (
 
 type httpRewriteRouteKey struct{}
 
-func wrapThrottledConn(ctx context.Context, conn net.Conn, m adapter.InboundContext) net.Conn {
-	host := m.Domain
-	if host == "" {
-		host = m.Destination.AddrString()
-	}
-	return httpdebug.WrapThrottledConn(ctx, conn, host)
-}
-
 func debugMetadata(m adapter.InboundContext) httpdebug.Metadata {
 	host := m.Domain
 	if host == "" {
@@ -91,7 +83,6 @@ func (r *Router) routeHTTPDebug(ctx context.Context, conn net.Conn, metadata ada
 		var selected bool
 		conn, info, selected = engine.SelectTLS(ctx, conn, info)
 		if !selected {
-			engine.Observe(info, "TLS")
 			return conn, false
 		}
 	} else if !engine.Matches(info) {

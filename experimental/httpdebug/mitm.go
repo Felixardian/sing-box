@@ -10,11 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
-	"strconv"
 	"sync"
-	"time"
 )
 
 var errHelloInspected = errors.New("ClientHello inspected without a TLS response")
@@ -116,13 +113,10 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 		return e.openRewriteMITM(ctx, raw, metadata, dial, roots)
 	}
 	e.tlsOpened.Add(1)
-	metadata.CaptureSource = "MITM"
-	metadata.TLSAdapter = "Go crypto/tls"
 	var upstream net.Conn
 	var upstreamState tls.ConnectionState
 	var offered []string
 	var primeMu sync.Mutex
-	primeConnectMS, primeTLSMS := int64(-1), int64(-1)
 	closed := false
 	cleanup := func() {
 		primeMu.Lock()
@@ -155,12 +149,11 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 				offered = e.mitm.httpProtocols()
 			}
 			phase = "Upstream TLS"
-			remote, connectMS, tlsMS, err := dialUpstreamTLS(ctx, ctx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
+			remote, err := dialUpstreamTLS(ctx, ctx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
 			if err != nil {
 				return nil, err
 			}
 			upstream = remote
-			primeConnectMS, primeTLSMS = connectMS, tlsMS
 			upstreamState = remote.ConnectionState()
 			phase = "Client TLS"
 			leaf, err := e.ca.leaf(metadata.Host)
@@ -186,18 +179,11 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 		e.tlsFailed.Add(1)
 		failure := fmt.Errorf("%s for %s: %w", phase, metadata.Host, err)
 		e.reportError(failure.Error())
-		e.recordTLSFailure(metadata, failure)
 		return nil, nil, metadata, nil, failure
 	}
 	clientState := client.ConnectionState()
 	metadata.RawTCP = e.mitm != nil && e.mitm.TCP && clientState.NegotiatedProtocol != "h2" && clientState.NegotiatedProtocol != "http/1.1"
-	metadata.TLS = &TLSMetadata{
-		ServerName:        metadata.Host,
-		ClientVersion:     tlsVersion(clientState.Version),
-		ClientCipherSuite: tlsCipherSuite(clientState.CipherSuite),
-		ALPN:              clientState.NegotiatedProtocol,
-	}
-	populateUpstreamTLS(metadata.TLS, upstreamState)
+	metadata.TLS = &TLSInfo{ALPN: clientState.NegotiatedProtocol}
 	e.plaintextConnections.Add(1)
 	var downstream net.Conn = client
 	if metadata.RawTCP && clientState.NegotiatedProtocol == "" {
@@ -211,7 +197,7 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 		metadata.RawTCP = !http1
 	}
 	writeLog("info", fmt.Sprintf("MITM connected: %s; ALPN=%s; client=%s; upstream=%s", metadata.Host,
-		clientState.NegotiatedProtocol, metadata.TLS.ClientVersion, metadata.TLS.UpstreamVersion))
+		clientState.NegotiatedProtocol, tlsVersion(clientState.Version), tlsVersion(upstreamState.Version)))
 	transport := newTransport(dial)
 	transport.ForceAttemptHTTP2 = e.mitm.H2
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: metadata.Host,
@@ -225,48 +211,38 @@ func (e *Engine) openMITM(ctx context.Context, raw net.Conn, metadata Metadata, 
 		if upstream != nil {
 			result := upstream
 			upstream = nil
-			connectMS, tlsMS := primeConnectMS, primeTLSMS
-			primeConnectMS, primeTLSMS = -1, -1
 			primeMu.Unlock()
-			recordDialTiming(callCtx, connectMS, tlsMS, false)
 			return result, nil
 		}
 		primeMu.Unlock()
-		remote, connectMS, tlsMS, err := dialUpstreamTLS(callCtx, callCtx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
-		recordDialTiming(callCtx, connectMS, tlsMS, true)
-		return remote, err
+		return dialUpstreamTLS(callCtx, callCtx, dial, metadata.Host, offered, roots, e.mitm.SkipServerCertVerify)
 	}
 	return downstream, transport, metadata, cleanup, nil
 }
 
-func dialUpstreamTLS(lifetime, handshake context.Context, dial DialFunc, host string, protos []string, roots *x509.CertPool, skipVerify bool) (*tls.Conn, int64, int64, error) {
+func dialUpstreamTLS(lifetime, handshake context.Context, dial DialFunc, host string, protos []string, roots *x509.CertPool, skipVerify bool) (*tls.Conn, error) {
 	// Bound both dialing and handshaking, but retain the route context after a
 	// successful handshake. Cancelling a short-lived handshake context must not
 	// tear down the verified connection while HTTP is still using it.
 	connCtx, cancel := context.WithCancel(lifetime)
 	stopDeadline := context.AfterFunc(handshake, cancel)
 	defer stopDeadline()
-	dialStart := time.Now()
 	conn, err := dial(connCtx)
-	connectMS := max(0, time.Since(dialStart).Milliseconds())
 	if err != nil {
 		cancel()
-		return nil, connectMS, -1, err
+		return nil, err
 	}
 	client := tls.Client(&cancelConn{Conn: conn, cancel: cancel}, &tls.Config{MinVersion: tls.VersionTLS12,
 		ServerName: normalizeHost(host), RootCAs: roots, NextProtos: protos, InsecureSkipVerify: skipVerify})
-	tlsStart := time.Now()
 	if err = client.HandshakeContext(handshake); err != nil {
-		tlsMS := max(0, time.Since(tlsStart).Milliseconds())
 		client.Close()
-		return nil, connectMS, tlsMS, err
+		return nil, err
 	}
-	tlsMS := max(0, time.Since(tlsStart).Milliseconds())
 	if !stopDeadline() || handshake.Err() != nil {
 		client.Close()
-		return nil, connectMS, tlsMS, handshake.Err()
+		return nil, handshake.Err()
 	}
-	return client, connectMS, tlsMS, nil
+	return client, nil
 }
 
 type cancelConn struct {
@@ -282,20 +258,6 @@ func (c *cancelConn) CloseWrite() error {
 		return half.CloseWrite()
 	}
 	return c.Close()
-}
-
-func (e *Engine) recordTLSFailure(metadata Metadata, err error) {
-	e.recordTLSDiagnostic(metadata, "TLS handshake failed before any HTTP request was received", err)
-}
-
-func (e *Engine) recordTLSDiagnostic(metadata Metadata, reason string, err error) {
-	request := &http.Request{Method: "TLS", Proto: "TLS", Header: make(http.Header),
-		URL: &url.URL{Scheme: "https", Host: net.JoinHostPort(metadata.Host, strconv.Itoa(int(metadata.Port)))}}
-	id := e.beginRecording(metadata, request)
-	e.store.domainOnly(id)
-	e.store.addNote(id, reason)
-	e.store.setError(id, err)
-	e.store.finish(id)
 }
 
 func tlsVersion(version uint16) string {

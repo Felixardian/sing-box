@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +45,7 @@ func TestProcessingConfigurationHasNoFormerCountOrSizeCaps(t *testing.T) {
 	if err := mitm.validate(); err != nil {
 		t.Fatal("large MITM scope rejected", err)
 	}
-	for _, config := range []any{&rewrite, &scripts, &Config{Ports: ports, Packages: packages, BodyLimit: -1}} {
+	for _, config := range []any{&rewrite, &scripts} {
 		data, err := json.Marshal(config)
 		if err != nil {
 			t.Fatal(err)
@@ -102,55 +101,5 @@ func TestJQHasNoOutputCountDepthOrImplicitDeadline(t *testing.T) {
 	defer cancel()
 	if _, err = rewriteJSONBody(ctx, compile("def f: f; f"), []byte("0"), 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("jq did not observe caller cancellation", err)
-	}
-}
-
-func TestCaptureRetainsLargeBodiesAndAllRecordsUntilClear(t *testing.T) {
-	store, request := bodyTestStore(t)
-	id := store.begin(Metadata{}, request, -1)
-	body := bytes.Repeat([]byte("x"), 33*1024*1024)
-	store.appendBody(id, false, body)
-	store.bodyComplete(id, false)
-	store.finish(id)
-	ids := make([]string, 0, 301)
-	for range 301 {
-		next := store.begin(Metadata{}, request, -1)
-		store.finish(next)
-		ids = append(ids, next)
-	}
-	reopened, err := OpenStore(store.directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if page := reopened.Page(0, ""); page.Total != 302 || len(page.Items) != 302 || page.StoredBytes <= 32*1024*1024 {
-		t.Fatal("capture history was evicted", page.Total)
-	}
-	detail, err := reopened.Detail(id)
-	if err != nil || detail.Request.CapturedBytes != int64(len(body)) ||
-		detail.RequestPreview.Text != string(body[:BodyPageSize]) || !detail.RequestPreview.HasMore ||
-		detail.Request.BodyTruncated || detail.RequestPreview.Truncated {
-		t.Fatal("unlimited captured body changed on reopen", err)
-	}
-	last, err := reopened.BodyPage(id, false, int64(len(body)-BodyPageSize), false)
-	if err != nil || last.Text != string(body[len(body)-BodyPageSize:]) || last.HasMore || last.Truncated {
-		t.Fatal("the final saved body page is unavailable", err)
-	}
-	var output bytes.Buffer
-	if err := reopened.WriteHARSelection(&output, ids); err != nil {
-		t.Fatal("selection beyond 300 failed", err)
-	}
-	var document struct {
-		Log struct{ Entries []json.RawMessage }
-	}
-	if err := json.Unmarshal(output.Bytes(), &document); err != nil || len(document.Log.Entries) != 301 {
-		t.Fatal("large HAR selection was truncated", err)
-	}
-	headers, truncated := captureHeaders(http.Header{"X-Large": {strings.Repeat("x", 65537)}}, "")
-	if truncated || len(headers) != 1 || len(headers[0].Value) != 65537 {
-		t.Fatal("recorded headers were truncated")
-	}
-	reopened.Clear()
-	if reopened.Page(0, "").Total != 0 {
-		t.Fatal("explicit clear did not delete history")
 	}
 }

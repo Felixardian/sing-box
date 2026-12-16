@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +35,7 @@ func TestDefaultMITMAcceptsHTTP2OnlyGRPCClient(t *testing.T) {
 	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	origin.StartTLS()
 	defer origin.Close()
-	e, store, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	if err := json.Unmarshal([]byte("{\"enabled\":true,\"hosts\":[\"origin.test\"]}"), e.mitm); err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +60,6 @@ func TestDefaultMITMAcceptsHTTP2OnlyGRPCClient(t *testing.T) {
 	response.Body.Close()
 	if err != nil || !bytes.Equal(body, frame) || response.ProtoMajor != 2 || response.Trailer.Get("Grpc-Status") != "0" {
 		t.Fatal("HTTP/2-only gRPC request was not preserved", err)
-	}
-	detail, err := store.Detail(waitComplete(t, store, 1)[0].ID)
-	if err != nil || detail.Metadata.TLS.ALPN != "h2" || detail.Metadata.TLS.UpstreamALPN == nil || *detail.Metadata.TLS.UpstreamALPN != "h2" {
-		t.Fatal("missing HTTP/2 negotiation metadata", err)
 	}
 }
 
@@ -97,7 +92,7 @@ func selectedMITMClient(t *testing.T, e *Engine, origin string, ca, roots *x509.
 	return client, dials, finished
 }
 
-func TestMITMNoALPNHTTPUsesRewritesScriptsAndHTTPExports(t *testing.T) {
+func TestMITMNoALPNHTTPUsesRewritesAndScripts(t *testing.T) {
 	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
 		t.Run(tlsVersion(version), func(t *testing.T) {
 			cert, roots := originCertificate(t, "origin.test", false)
@@ -112,7 +107,7 @@ func TestMITMNoALPNHTTPUsesRewritesScriptsAndHTTPExports(t *testing.T) {
 			origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: version, MaxVersion: version}
 			origin.StartTLS()
 			defer origin.Close()
-			e, store, ca := mitmEngine(t, Config{})
+			e, ca := mitmEngine(t)
 			e.mitm.TCP = true
 			e.rewrite = rewriteProgram(t, `{"enabled":true,"header_rewrite":[{"pattern":".","phase":"request","operation":"add","header":"X-Rewritten","value":"yes"}],"body_rewrite":[{"pattern":".","phase":"response","regex":"original","replacement":"changed"}]}`).RewriteProgram
 			e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":".","phase":"response","requires_body":true,"source":"$done({status:202,body:$response.body+'-script'});"}]}`)
@@ -145,21 +140,6 @@ func TestMITMNoALPNHTTPUsesRewritesScriptsAndHTTPExports(t *testing.T) {
 			}
 			if dials.Load() != 1 || e.parsedRequests.Load() != 2 {
 				t.Fatalf("connection was redialed or requests were not parsed: dials=%d requests=%d", dials.Load(), e.parsedRequests.Load())
-			}
-			for _, item := range waitComplete(t, store, 2) {
-				detail, err := store.detailWithBodies(item.ID)
-				if err != nil || detail.Metadata.RawTCP || detail.Metadata.ConnectionID != "selected-client" ||
-					detail.Metadata.Outbound != "original-route" || detail.Metadata.TLS.ALPN != "" ||
-					detail.Metadata.TLS.UpstreamALPN == nil || *detail.Metadata.TLS.UpstreamALPN != "" {
-					t.Fatalf("incorrect HTTP classification or TLS metadata: %+v %v", detail, err)
-				}
-				if _, err := store.Curl(item.ID); err != nil {
-					t.Fatalf("recognized HTTP cannot be exported: %v", err)
-				}
-			}
-			var har strings.Builder
-			if err := store.WriteHAR(&har, ""); err != nil || !strings.Contains(har.String(), "PROPFIND") {
-				t.Fatalf("recognized HTTP missing from HAR: %s %v", har.String(), err)
 			}
 		})
 	}
@@ -203,7 +183,7 @@ func TestMITMClientFirstRawTLSReplaysBytesAndHalfCloses(t *testing.T) {
 					}
 					originDone <- err
 				}()
-				e, store, ca := mitmEngine(t, Config{})
+				e, ca := mitmEngine(t)
 				e.mitm.TCP = true
 				e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":".","phase":"request","source":"throw Error('raw TLS reached HTTP script');"}]}`)
 				client, dials, finished := selectedMITMClient(t, e, origin.Addr().String(), ca, roots, protos)
@@ -223,12 +203,8 @@ func TestMITMClientFirstRawTLSReplaysBytesAndHalfCloses(t *testing.T) {
 				if err = <-finished; err != nil {
 					t.Fatal(err)
 				}
-				item := waitComplete(t, store, 1)[0]
-				detail, err := store.detailWithBodies(item.ID)
-				if err != nil || !detail.Metadata.RawTCP || !bytes.Equal(detail.RequestBody, payload) ||
-					!bytes.Equal(detail.ResponseBody, payload) || !detail.Request.BodyComplete || !detail.Response.BodyComplete ||
-					e.parsedRequests.Load() != 0 || dials.Load() != 1 {
-					t.Fatalf("raw TLS was parsed, redialed or recorded incorrectly: %+v %v", detail, err)
+				if e.parsedRequests.Load() != 0 || dials.Load() != 1 {
+					t.Fatal("raw TLS was parsed or redialed")
 				}
 			})
 		}
@@ -254,7 +230,7 @@ func TestMITMHTTP2OptionSeparatesClientAndOriginVersions(t *testing.T) {
 					}
 					origin.StartTLS()
 					defer origin.Close()
-					e, store, ca := mitmEngine(t, Config{})
+					e, ca := mitmEngine(t)
 					e.mitm.H2 = enabled
 					client, dials := mitmClient(t, e, origin.Listener.Addr().String(), ca, roots, clientH2)
 					client.Transport.(*http.Transport).TLSClientConfig.NextProtos = []string{"http/1.1"}
@@ -266,17 +242,6 @@ func TestMITMHTTP2OptionSeparatesClientAndOriginVersions(t *testing.T) {
 					response.Body.Close()
 					if (response.ProtoMajor == 2) != (enabled && clientH2) || dials.Load() != 1 {
 						t.Fatalf("HTTP/2 setting or connection reuse failed: %s, %d dials", response.Proto, dials.Load())
-					}
-					detail, _ := store.detailWithBodies(waitComplete(t, store, 1)[0].ID)
-					wantClient, wantUpstream := "http/1.1", "http/1.1"
-					if enabled && clientH2 {
-						wantClient = "h2"
-					}
-					if enabled && originH2 {
-						wantUpstream = "h2"
-					}
-					if detail.Metadata.TLS.ALPN != wantClient || detail.Metadata.TLS.UpstreamALPN == nil || *detail.Metadata.TLS.UpstreamALPN != wantUpstream {
-						t.Fatalf("the two ALPN values were conflated: %+v", detail.Metadata.TLS)
 					}
 				})
 			}
@@ -305,7 +270,7 @@ func TestMITMServerVerificationOptionForOrdinaryAndRewrittenHTTPS(t *testing.T) 
 					origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 					origin.StartTLS()
 					defer origin.Close()
-					e, _, ca := mitmEngine(t, Config{})
+					e, ca := mitmEngine(t)
 					e.mitm.SkipServerCertVerify = skip
 					if rewrite {
 						e.rewrite = rewriteProgram(t, `{"enabled":true,"header_rewrite":[{"pattern":".","phase":"request","operation":"add","header":"X-Test","value":"yes"}]}`).RewriteProgram
@@ -347,7 +312,7 @@ func TestMITMStopCancelsNoALPNProtocolInspection(t *testing.T) {
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
 		io.Copy(io.Discard, conn)
 	}()
-	e, _, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.mitm.TCP = true
 	_, _, finished := selectedMITMClient(t, e, origin.Addr().String(), ca, roots, nil)
 	closed := make(chan struct{})

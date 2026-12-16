@@ -1,107 +1,25 @@
 package httpdebug
 
 import (
-	"crypto"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 )
 
 var (
 	managerMu         sync.Mutex
-	store             *Store
 	active            atomic.Pointer[Engine]
-	lastCaptureState  State
 	profileProcessing *PreparedProcessing
+	// Script storage outlives one profile activation, like the capture store
+	// that used to own it; it is opened once per processing directory.
+	scriptStorage          *scriptStore
+	scriptStorageDirectory string
 )
-
-// Open initializes the private store even when capture is disabled, so saved
-// transactions remain readable after a process restart. Capture never auto-starts.
-func Open(directory string) error {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	return openLocked(directory)
-}
-
-func openLocked(directory string) error {
-	if store != nil {
-		if store.directory != directory {
-			return errors.New("capture storage has already been initialized at another path")
-		}
-		return nil
-	}
-	var err error
-	store, err = OpenStore(directory)
-	return err
-}
-
-func Start(directory, configJSON, certificate string, signer crypto.Signer) error {
-	var config Config
-	if err := json.Unmarshal([]byte(configJSON), &config); err != nil {
-		return err
-	}
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	if current := active.Load(); current != nil && current.recording.Load() != nil {
-		return errors.New("stop capture before changing its settings")
-	}
-	if err := openLocked(directory); err != nil {
-		return err
-	}
-	engine := active.Load()
-	if engine == nil {
-		engine = newEngine(config, store)
-		active.Store(engine)
-	} else {
-		engine.mu.Lock()
-		if engine.closed {
-			engine.mu.Unlock()
-			return errors.New("local service processing has stopped")
-		}
-		engine.recording.Store(&config)
-		engine.mu.Unlock()
-	}
-	lastCaptureState = State{}
-	writeLog("info", fmt.Sprintf("%s recording started at new request/stream boundaries; ports=%v; body limit=%d bytes; reconnect flows that were not already intercepted", engine.backend(), config.Ports, config.BodyLimit))
-	return nil
-}
-
-// Validate normalizes local capture settings without modifying a profile.
-func Validate(configJSON string) (string, error) {
-	var config Config
-	if err := json.Unmarshal([]byte(configJSON), &config); err != nil {
-		return "", err
-	}
-	data, err := json.Marshal(config)
-	return string(data), err
-}
-
-func Stop() {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	current := active.Load()
-	if current == nil || current.recording.Load() == nil {
-		return
-	}
-	current.stopRecording()
-	breakpoints.release()
-	lastCaptureState = current.captureState()
-	writeLog("info", "Recording stopped; existing connections, profile MITM, rewrites, scripts and cron continue")
-}
 
 func Current() *Engine { return active.Load() }
 
-func Saved() (*Store, error) {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	if store == nil {
-		return nil, errors.New("capture storage is not initialized")
-	}
-	return store, nil
-}
-
+// State is the processing status the platform reads before regenerating the
+// MITM CA. Active stays false: traffic recording no longer exists, and the
+// field is retained so existing status readers keep working.
 type State struct {
 	Backend               string `json:"backend"`
 	Error                 string `json:"error,omitempty"`
@@ -124,8 +42,6 @@ type State struct {
 	PlaintextConnections  int64  `json:"plaintextConnections"`
 	PlaintextBytes        int64  `json:"plaintextBytes"`
 	ParsedRequests        int64  `json:"parsedRequests"`
-	FilteredRequests      int64  `json:"filteredRequests"`
-	RecordedRequests      int64  `json:"recordedRequests"`
 	BodyBudgetReserved    int64  `json:"bodyBudgetReserved"`
 	BodyBudgetLimit       int64  `json:"bodyBudgetLimit"`
 	HTTPScriptsRunning    int    `json:"httpScriptsRunning"`
@@ -133,28 +49,16 @@ type State struct {
 	EventScriptsRunning   int    `json:"eventScriptsRunning"`
 	GenericScriptsRunning int    `json:"genericScriptsRunning"`
 	StreamScriptsRunning  int    `json:"streamScriptsRunning"`
-	BreakpointRules       int    `json:"breakpointRules"`
-	PausedMessages        int    `json:"pausedMessages"`
-	ThrottleActive        bool   `json:"throttleActive"`
-	ThrottleDownloadKBps  int    `json:"throttleDownloadKBps,omitempty"`
-	ThrottleUploadKBps    int    `json:"throttleUploadKBps,omitempty"`
-	ThrottleLatencyMs     int    `json:"throttleLatencyMs,omitempty"`
 }
 
 func Status() State {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	state := lastCaptureState
 	if engine := Current(); engine != nil {
-		state = engine.captureState()
+		return engine.processingState()
 	}
-	// Breakpoints and network throttling belong to the process, not to one engine or recording.
-	state.BreakpointRules, state.PausedMessages = breakpoints.count()
-	state.ThrottleActive, state.ThrottleDownloadKBps, state.ThrottleUploadKBps, state.ThrottleLatencyMs = throttle.state()
-	return state
+	return State{Backend: "HTTP"}
 }
 
-func (engine *Engine) captureState() State {
+func (engine *Engine) processingState() State {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	warning := ""
@@ -173,13 +77,13 @@ func (engine *Engine) captureState() State {
 	}
 	return State{MITMActive: !engine.closed && engine.mitm.active(), ScriptsActive: !engine.closed && engine.scripts != nil,
 		ScriptRules: scriptRules, StreamRules: streamRules, CronJobs: cronJobs, EventJobs: eventJobs, GenericJobs: genericJobs,
-		Active: !engine.closed && engine.recording.Load() != nil, RewriteActive: !engine.closed && engine.rewrite != nil, RewriteRules: rules, Backend: engine.backend(), Error: warning,
+		RewriteActive: !engine.closed && engine.rewrite != nil, RewriteRules: rules, Backend: engine.backend(), Error: warning,
 		Connections: len(engine.connections) + len(engine.packetConnections) + len(engine.preparing),
 		Skipped:     engine.skipped.Load(), TLSFailed: engine.tlsFailed.Load(), BlockedQUIC: engine.blockedQUIC.Load(),
 		TLSOpened:            engine.tlsOpened.Load(),
 		TLSNoRequest:         engine.tlsNoRequest.Load(),
 		PlaintextConnections: engine.plaintextConnections.Load(), PlaintextBytes: engine.plaintextBytes.Load(),
-		ParsedRequests: engine.parsedRequests.Load(), FilteredRequests: engine.filteredRequests.Load(), RecordedRequests: engine.recordedRequests.Load(),
+		ParsedRequests:     engine.parsedRequests.Load(),
 		BodyBudgetReserved: processingBodies.used.Load(), BodyBudgetLimit: processingBodies.limit,
 		HTTPScriptsRunning: int(httpScriptsRunning.Load()), CronScriptsRunning: int(cronScriptsRunning.Load()),
 		EventScriptsRunning: int(eventScriptsRunning.Load()), GenericScriptsRunning: int(genericScriptsRunning.Load()),

@@ -7,14 +7,14 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-func TestRawTCPCapturesBothDirectionsAndPreservesHalfClose(t *testing.T) {
-	e, store := testEngine(t, Config{RawTCP: true, BodyLimit: 7})
+func TestRawTCPPreservesBothDirectionsAndHalfClose(t *testing.T) {
+	e := testEngine(t)
+	e.scripts = scriptProgram(t, `{"stream":[{"type":"tcp","source":"$done();"}]}`)
 	client, inbound, err := mitmTCPPair(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -74,39 +74,10 @@ func TestRawTCPCapturesBothDirectionsAndPreservesHalfClose(t *testing.T) {
 	if err = <-finished; err != nil {
 		t.Fatal(err)
 	}
-	page := store.Page(0, "")
-	var parent *Detail
-	children := 0
-	for _, item := range page.Items {
-		detail, err := store.Detail(item.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if detail.Metadata.ParentID == "" {
-			parent = detail
-		} else {
-			children++
-			if detail.Metadata.StreamID == "" || !streamDirection(detail.Metadata.Direction) || detail.Metadata.ConnectionID != "raw-client" {
-				t.Fatalf("raw chunk lost its parent/route/direction: %+v", detail)
-			}
-		}
-	}
-	if parent == nil || children < 3 || parent.Metadata.TLS != nil || parent.Request.Protocol != "TCP" ||
-		parent.Request.BodyBytes != int64(len(payload)) || parent.Response.BodyBytes != int64(len(payload)+len(greeting)) ||
-		!parent.Request.BodyComplete || !parent.Response.BodyComplete || !parent.Request.BodyTruncated || parent.Metadata.Outbound != "selected" {
-		t.Fatalf("wrong raw TCP capture: parent=%+v children=%d", parent, children)
-	}
-	if _, err := store.Curl(parent.ID); err == nil {
-		t.Fatal("raw TCP exported as cURL")
-	}
-	var har strings.Builder
-	if err := store.WriteHAR(&har, ""); err != nil || !strings.Contains(har.String(), `"entries":[]`) {
-		t.Fatalf("raw TCP leaked into HAR: %s %v", har.String(), err)
-	}
 }
 
 func TestTCPStreamScriptRewritesAndInjectsWithoutRecursion(t *testing.T) {
-	e, store := testEngine(t, Config{RawTCP: true})
+	e := testEngine(t)
 	e.scripts = scriptProgram(t, `{"stream":[{"type":"tcp","direction":"client","pattern":"^tcp://origin.test:80$","binary_body":true,"source":"$done({body:new Uint8Array([10,11]),inject:[{direction:'server',body:new Uint8Array([12])}]});"}]}`)
 	client, inbound, err := mitmTCPPair(context.Background())
 	if err != nil {
@@ -135,24 +106,10 @@ func TestTCPStreamScriptRewritesAndInjectsWithoutRecursion(t *testing.T) {
 	if _, err := io.ReadFull(client, got); err != nil || got[0] != 12 {
 		t.Fatalf("opposite-direction injection not delivered: %v %v", got, err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		for _, item := range store.Page(0, "").Items {
-			if item.Injected && item.Complete {
-				detail, err := store.detailWithBodies(item.ID)
-				if err != nil || !bytes.Equal(detail.ResponseBody, []byte{12}) || detail.Metadata.Direction != "server" {
-					t.Fatalf("injection was reprocessed or not recorded: %+v %v", detail, err)
-				}
-				return
-			}
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("injected TCP chunk was not recorded")
 }
 
 func TestStreamScriptsKeepMessageIdentityAcrossRules(t *testing.T) {
-	e, _ := testEngine(t, Config{})
+	e := testEngine(t)
 	e.scripts = scriptProgram(t, `{"stream":[
 		{"type":"tcp","source":"if (!$message.id || $message.id === $message.parentId) throw new Error('message ID missing'); $done({body:$message.id});"},
 		{"type":"tcp","source":"if ($message.body !== $message.id || $message.parentId !== 'parent') throw new Error('message identity changed'); $done();"}
@@ -166,10 +123,10 @@ func TestStreamScriptsKeepMessageIdentityAcrossRules(t *testing.T) {
 	if err != nil || bytes.Equal(first.body, second.body) {
 		t.Fatalf("different TCP chunks shared one message ID: %q %q %v", first.body, second.body, err)
 	}
-	metadata.messageID = "captured-message"
+	metadata.messageID = "preset-message"
 	captured, err := e.processStreamMessage(context.Background(), metadata, "tcp", "client", 0, []byte("payload"))
 	if err != nil || string(captured.body) != metadata.messageID {
-		t.Fatalf("script lost the capture message ID: %q %v", captured.body, err)
+		t.Fatalf("script lost the preset message ID: %q %v", captured.body, err)
 	}
 }
 
@@ -186,7 +143,7 @@ func TestStreamScriptsValidateDropAbortAndCancellation(t *testing.T) {
 		}
 	}
 	metadata := Metadata{Host: "origin.test", Port: 80, Protocol: "tcp", RawTCP: true}
-	e, _ := testEngine(t, Config{})
+	e := testEngine(t)
 	e.scripts = scriptProgram(t, `{"stream":[{"type":"tcp","source":"$done({drop:true});"}]}`)
 	result, err := e.processStreamMessage(context.Background(), metadata, "tcp", "client", 0, []byte("payload"))
 	if err != nil || !result.drop {
@@ -261,32 +218,5 @@ func TestStreamWriterCancelledInjectionRestoresWriteDeadline(t *testing.T) {
 	}
 	if err := <-finished; err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestStreamInjectionTargetsActiveEngineAndCancelsWrite(t *testing.T) {
-	e, _ := testEngine(t, Config{})
-	id := newStreamID()
-	started := make(chan struct{})
-	unregister := e.registerStream(id, "tcp", func(ctx context.Context, direction string, data []byte, opcode int, injected bool) error {
-		close(started)
-		<-ctx.Done()
-		return ctx.Err()
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	finished := make(chan error, 1)
-	go func() { finished <- e.InjectStream(ctx, id, "client", 0, []byte{0, 255}) }()
-	<-started
-	cancel()
-	if err := <-finished; !errors.Is(err, context.Canceled) {
-		t.Fatalf("injection ignored cancellation: %v", err)
-	}
-	unregister()
-	if err := e.InjectStream(context.Background(), id, "server", 0, nil); err == nil {
-		t.Fatal("closed stream was revived by injection")
-	}
-	e.Close()
-	if err := e.InjectStream(context.Background(), newStreamID(), "server", 0, nil); err == nil {
-		t.Fatal("stopped engine accepted injection")
 	}
 }

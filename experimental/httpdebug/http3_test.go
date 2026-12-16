@@ -3,11 +3,9 @@
 package httpdebug
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -101,7 +99,7 @@ func http3TestClient(t *testing.T, e *Engine, origin string, ca, roots *x509.Cer
 	return &http.Client{Transport: transport, Timeout: 4 * time.Second}, dials
 }
 
-func TestHTTP3MITMRewritesScriptsMultiplexingAndHAR(t *testing.T) {
+func TestHTTP3MITMRewritesScriptsAndMultiplexing(t *testing.T) {
 	for _, version := range []quic.Version{quic.Version1, quic.Version2} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			certificate, roots := originCertificate(t, "origin.test", false)
@@ -129,7 +127,7 @@ func TestHTTP3MITMRewritesScriptsMultiplexingAndHAR(t *testing.T) {
 				_, _ = w.Write(body)
 				w.Header().Set("X-Upstream-Trailer", "retained")
 			}))
-			e, store, ca := mitmEngine(t, Config{BodyLimit: -1})
+			e, ca := mitmEngine(t)
 			e.mitm = mitmConfig(t, `{"enabled":true,"hosts":["origin.test"],"h3":true,"block_quic":true}`)
 			e.rewrite = rewriteProgram(t, `{"enabled":true,"max_body_bytes":-1,"header_rewrite":[{"pattern":"/rewrite$","phase":"request","operation":"add","header":"X-Rewritten","value":"yes"}],"body_rewrite":[{"pattern":"/rewrite$","phase":"request","regex":"before","replacement":"after"},{"pattern":"/rewrite$","phase":"response","regex":"source","replacement":"changed"}]}`).RewriteProgram
 			e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":"/rewrite$","phase":"request","requires_body":true,"source":"$done({body:$request.body+'-script'})"},{"pattern":"/rewrite$","phase":"response","requires_body":true,"source":"$done({status:202,body:$response.body+'-script'})"}]}`)
@@ -171,63 +169,18 @@ func TestHTTP3MITMRewritesScriptsMultiplexingAndHAR(t *testing.T) {
 			for failure := range failures {
 				t.Error(failure)
 			}
-			items := waitComplete(t, store, streams+1)
-			ids := make(map[string]bool)
-			for _, item := range items {
-				ids[item.ID] = true
-				detail, err := store.detailWithBodies(item.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				metadata := detail.Metadata
-				if !strings.HasPrefix(detail.Request.Protocol, "HTTP/3") || !strings.HasPrefix(detail.Response.Protocol, "HTTP/3") ||
-					metadata.ConnectionID != "quic-original-connection" || metadata.Outbound != "selected-udp-route" || metadata.Rule != "selected-rule" || metadata.UID != 1234 ||
-					metadata.TLS == nil || metadata.TLS.ALPN != "h3" || metadata.TLS.UpstreamALPN == nil || *metadata.TLS.UpstreamALPN != "h3" ||
-					metadata.TLS.ClientVersion != "TLS 1.3" || metadata.TLS.UpstreamVersion != "TLS 1.3" || len(metadata.TLS.UpstreamCertificate) != 64 ||
-					!detail.Request.BodyComplete || !detail.Response.BodyComplete {
-					t.Errorf("HTTP/3 capture lost protocol, route, TLS or body state: %+v", detail)
-				}
-				if strings.HasSuffix(detail.Request.URL, "/rewrite") && (string(detail.RequestBody) != "after-script" || string(detail.ResponseBody) != "changed-script") {
-					t.Errorf("HTTP/3 saved pre-processing bodies: %+v", detail)
-				}
-			}
-			if len(ids) != streams+1 || dials.Load() != 1 || originRequests.Load() != streams+1 {
-				t.Fatalf("HTTP/3 did not reuse/multiplex one upstream: IDs=%d dials=%d requests=%d", len(ids), dials.Load(), originRequests.Load())
-			}
-			var har bytes.Buffer
-			if err := store.WriteHAR(&har, ""); err != nil {
-				t.Fatal(err)
-			}
-			var document struct {
-				Log struct {
-					Entries []struct {
-						Request struct {
-							HTTPVersion string `json:"httpVersion"`
-						} `json:"request"`
-						Response struct {
-							HTTPVersion string `json:"httpVersion"`
-						} `json:"response"`
-					} `json:"entries"`
-				} `json:"log"`
-			}
-			if err := json.Unmarshal(har.Bytes(), &document); err != nil || len(document.Log.Entries) != streams+1 {
-				t.Fatal("HTTP/3 exchanges missing from HAR", err)
-			}
-			for _, entry := range document.Log.Entries {
-				if !strings.HasPrefix(entry.Request.HTTPVersion, "HTTP/3") || !strings.HasPrefix(entry.Response.HTTPVersion, "HTTP/3") {
-					t.Error("HAR rewrote the negotiated HTTP/3 version")
-				}
+			if dials.Load() != 1 || originRequests.Load() != streams+1 {
+				t.Fatalf("HTTP/3 did not reuse/multiplex one upstream: dials=%d requests=%d", dials.Load(), originRequests.Load())
 			}
 		})
 	}
 }
 
-func TestHTTP3OfflineMockRecordingAndAuthority(t *testing.T) {
-	e, store, ca := mitmEngine(t, Config{})
+func TestHTTP3OfflineMockAndAuthority(t *testing.T) {
+	e, ca := mitmEngine(t)
 	e.mitm = mitmConfig(t, `{"enabled":true,"hosts":["origin.test"],"h3":true}`)
 	e.rewrite = rewriteProgram(t, `{"enabled":true,"map_local":[{"pattern":"/static$","status":201,"data":"offline"}]}`).RewriteProgram
 	e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":"/dynamic$","phase":"request","source":"$done({response:{status:202,body:'script-offline'}})"}]}`)
-	e.recording.Store(nil)
 	client, dials := http3TestClient(t, e, "127.0.0.1:1", ca, nil, quic.Version1, nil)
 	for _, path := range []string{"static", "dynamic"} {
 		response, err := client.Get("https://origin.test/" + path)
@@ -240,14 +193,9 @@ func TestHTTP3OfflineMockRecordingAndAuthority(t *testing.T) {
 			t.Fatal("HTTP/3 offline mock failed", response.Proto, string(body), err)
 		}
 	}
-	if dials.Load() != 0 || store.Page(10, "").Total != 0 {
-		t.Fatal("HTTP/3 offline processing dialed an upstream or ignored stopped recording")
+	if dials.Load() != 0 {
+		t.Fatal("HTTP/3 offline processing dialed an upstream")
 	}
-	config := Config{}
-	if err := config.validate(); err != nil {
-		t.Fatal(err)
-	}
-	e.recording.Store(&config)
 	response, err := client.Get("https://origin.test/static")
 	if err != nil {
 		t.Fatal(err)
@@ -264,12 +212,6 @@ func TestHTTP3OfflineMockRecordingAndAuthority(t *testing.T) {
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusMisdirectedRequest || dials.Load() != 0 {
 		t.Fatal("HTTP/3 accepted a cross-authority request", response.StatusCode, dials.Load())
-	}
-	for _, item := range waitComplete(t, store, 2) {
-		detail, err := store.Detail(item.ID)
-		if err != nil || detail.Metadata.TLS == nil || detail.Metadata.TLS.UpstreamALPN != nil || detail.Metadata.TLS.UpstreamVersion != "" || detail.Metadata.TLS.UpstreamCertificate != "" {
-			t.Fatal("HTTP/3 mock fabricated upstream TLS information", detail, err)
-		}
 	}
 }
 
@@ -288,7 +230,7 @@ func TestHTTP3ServerCertificateValidationAndClientTrust(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			certificate, roots := originCertificate(t, test.host, test.expired)
 			origin := http3TestOrigin(t, certificate, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "verified") }))
-			e, _, ca := mitmEngine(t, Config{})
+			e, ca := mitmEngine(t)
 			e.mitm = mitmConfig(t, `{"enabled":true,"hosts":["origin.test"],"h3":true}`)
 			e.mitm.SkipServerCertVerify = test.skip
 			if test.untrusted {
@@ -331,7 +273,7 @@ func TestHTTP3RequestCancellationKeepsConnectionAndServiceCloseStopsStreams(t *t
 		<-r.Context().Done()
 		cancelled <- struct{}{}
 	}))
-	e, _, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.mitm = mitmConfig(t, `{"enabled":true,"hosts":["origin.test"],"h3":true}`)
 	client, dials := http3TestClient(t, e, origin, ca, roots, quic.Version1, nil)
 	ctx, cancel := context.WithCancel(context.Background())

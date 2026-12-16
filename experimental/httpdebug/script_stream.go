@@ -68,7 +68,7 @@ func (e *Engine) matchingStreamScripts(ctx context.Context, metadata Metadata, k
 		return nil, nil
 	}
 	scope := e.scripts.scope
-	scope.RawTCP = true
+	scope.rawTCP = true
 	if !scope.matches(metadata) {
 		return nil, nil
 	}

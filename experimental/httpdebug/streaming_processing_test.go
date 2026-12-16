@@ -33,7 +33,7 @@ func TestGRPCStreamsBeforeUploadCompletionAndPreservesTrailers(t *testing.T) {
 	origin.EnableHTTP2 = true
 	origin.StartTLS()
 	defer origin.Close()
-	e, saved, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.mitm.H2 = true
 	defer e.Close()
 	e.rewrite = rewriteProgram(t, `{"enabled":true,"body_rewrite":[{"pattern":".","phase":"request","regex":"old","replacement":"new"},{"pattern":".","phase":"response","regex":"old","replacement":"new"}]}`).RewriteProgram
@@ -68,10 +68,6 @@ func TestGRPCStreamsBeforeUploadCompletionAndPreservesTrailers(t *testing.T) {
 	if got.response.Trailer.Get("Grpc-Status") != "0" {
 		t.Fatal("gRPC trailers were lost")
 	}
-	detail, err := saved.detailWithBodies(waitComplete(t, saved, 1)[0].ID)
-	if err != nil || !bytes.Equal(detail.RequestBody, frame) || !bytes.Equal(detail.ResponseBody, frame) || !detail.Response.BodyComplete {
-		t.Fatal("gRPC capture lost bytes or completion", err)
-	}
 }
 
 func TestExpectContinueUploadCanBeRewrittenWithoutDeadlock(t *testing.T) {
@@ -83,7 +79,7 @@ func TestExpectContinueUploadCanBeRewrittenWithoutDeadlock(t *testing.T) {
 		w.Write(body)
 	}))
 	defer origin.Close()
-	e, _ := testEngine(t, Config{})
+	e := testEngine(t)
 	defer e.Close()
 	e.rewrite = rewriteProgram(t, `{"enabled":true,"body_rewrite":[{"pattern":".","phase":"request","regex":"old","replacement":"new"}]}`).RewriteProgram
 	client := debugClient(t, e, origin.Listener.Addr().String())
@@ -122,7 +118,7 @@ func TestExpectContinueUploadCanBeRewrittenWithoutDeadlock(t *testing.T) {
 }
 
 func TestCancelledSlowUploadReleasesBodyBudget(t *testing.T) {
-	e, _ := testEngine(t, Config{})
+	e := testEngine(t)
 	e.rewrite = rewriteProgram(t, `{"enabled":true,"body_rewrite":[{"pattern":".","phase":"request","regex":"old","replacement":"new"}]}`).RewriteProgram
 	client := debugClient(t, e, "127.0.0.1:1")
 	ctx, cancel := context.WithCancel(context.Background())

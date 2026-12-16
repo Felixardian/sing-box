@@ -87,69 +87,6 @@ func TestUINodeConfigAppendEndpoint(t *testing.T) {
 	}
 }
 
-func TestUINodeConfigMergeRefresh(t *testing.T) {
-	current := `{"outbounds":[{"type":"selector","tag":"proxy","outbounds":["Old"]},` + uiNodeTestNode("Old", "198.51.100.9") + `],"route":{"final":"proxy"}}`
-	update, err := AddUIConfigNodes(current, "["+uiNodeTestVia("Hop", "198.51.100.1", "Exit")+","+uiNodeTestNode("Exit", "198.51.100.2")+"]", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	incoming := `{"outbounds":[{"type":"selector","tag":"proxy","outbounds":["Exit"],"default":"Exit"},` +
-		uiNodeTestNode("Exit", "203.0.113.2") + `],"route":{"final":"proxy"}}`
-	merged, err := MergeUIConfigNodes(update.Config, incoming)
-	config := uiNodeTestValue(t, "remote refresh", merged, err)
-	root := uiNodeTestObject(t, config)
-	if uiNodeTestTags(root.list("outbounds")) != "proxy,Exit,Hop,Exit 2" ||
-		uiNodeTestFind(root.list("outbounds"), "Exit").text("server") != "203.0.113.2" ||
-		uiNodeTestFind(root.list("outbounds"), "Exit 2").text("server") != "198.51.100.2" ||
-		uiNodeTestFind(root.list("outbounds"), "Hop").text("detour") != "Exit 2" ||
-		uiNodeTestMembers(root, "proxy") != "Exit,Hop,Exit 2" ||
-		uiNodeTestFind(root.list("outbounds"), "proxy").text("default") != "Exit" {
-		t.Errorf("refresh lost local nodes or changed upstream definitions: %s", config)
-	}
-	uiNodeTestLocal(t, config, "Hop", "Exit 2")
-	if err := CheckConfig(config); err != nil {
-		t.Errorf("merged configuration: %v", err)
-	}
-	// Saving and formatting must honor the renamed merged marker rather than
-	// inheriting the old Exit name onto the new upstream Exit definition.
-	preserved, err := PreserveUIConfigNodes(update.Config, config)
-	if found := uiNodeTestValue(t, "preserve after refresh", preserved, err); found != config {
-		t.Errorf("refresh ownership changed while saving: %s", found)
-	}
-	formatted, err := FormatConfig(config)
-	config = uiNodeTestValue(t, "format refresh", formatted, err)
-	uiNodeTestLocal(t, config, "Hop", "Exit 2")
-	second, err := MergeUIConfigNodes(config, incoming)
-	config = uiNodeTestValue(t, "repeat refresh", second, err)
-	if got := uiNodeTestTags(uiNodeTestObject(t, config).list("outbounds")); got != "proxy,Exit,Hop,Exit 2" {
-		t.Errorf("a repeated refresh grew the nodes: %s", got)
-	}
-}
-
-func TestUINodeConfigRefreshKeepsText(t *testing.T) {
-	incoming := "{ // keep the provider's text\n  \"outbounds\": [{\"type\":\"direct\",\"tag\":\"direct\"}]\n}" + strings.Repeat(" ", 17<<20)
-	merged, err := MergeUIConfigNodes(`{"outbounds":[`+uiNodeTestNode("Removed", "198.51.100.1")+`]}`, incoming)
-	if config := uiNodeTestValue(t, "refresh without local nodes", merged, err); config != incoming {
-		t.Errorf("refresh without local additions changed the provider's text")
-	}
-	// Provider-supplied ownership comments never confer local ownership.
-	merged, err = MergeUIConfigNodes(`{}`, uiNodeLocalPrefix+`["direct"]`+"\n"+incoming)
-	config := uiNodeTestValue(t, "provider marker", merged, err)
-	uiNodeTestLocal(t, config)
-	if config != uiNodeLocalPrefix+`[]`+"\n"+incoming {
-		t.Errorf("clearing provider ownership changed its document")
-	}
-	// An old marker with a now-deleted local node is authoritative empty.
-	previous := uiNodeLocalPrefix + `["Removed"]` + "\n{}"
-	merged, err = MergeUIConfigNodes(previous, incoming)
-	config = uiNodeTestValue(t, "deleted local node", merged, err)
-	uiNodeTestLocal(t, config)
-	preserved, err := PreserveUIConfigNodes(previous, config)
-	if got := uiNodeTestValue(t, "save empty refresh", preserved, err); got != config {
-		t.Errorf("a deleted local tag was reintroduced")
-	}
-}
-
 func TestUINodeConfigLocalEditing(t *testing.T) {
 	update, err := AddUIConfigNodes(`{"outbounds":[{"type":"selector","tag":"proxy","outbounds":["direct"]},{"type":"direct","tag":"direct"}]}`, "["+uiNodeTestNode("Local", "198.51.100.1")+"]", false)
 	if err != nil {
@@ -172,22 +109,6 @@ func TestUINodeConfigLocalEditing(t *testing.T) {
 	removed, err := RemoveUIConfigNodes(config, `["Renamed"]`, false)
 	config = uiNodeTestValue(t, "remove local node", removed, err)
 	uiNodeTestLocal(t, config)
-	merged, err := MergeUIConfigNodes(config, `{"outbounds":[`+uiNodeTestNode("Renamed", "203.0.113.1")+`]}`)
-	config = uiNodeTestValue(t, "refresh after local deletion", merged, err)
-	uiNodeTestLocal(t, config)
-	if got := uiNodeTestTags(uiNodeTestObject(t, config).list("outbounds")); got != "Renamed" {
-		t.Errorf("deleted local node reappeared: %s", got)
-	}
-}
-
-func TestUINodeConfigMissingRemoteDependency(t *testing.T) {
-	current := `{"outbounds":[` + uiNodeTestNode("Exit", "198.51.100.2") + `]}`
-	update, err := AddUIConfigNodes(current, "["+uiNodeTestVia("Local", "198.51.100.1", "Exit")+"]", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = MergeUIConfigNodes(update.Config, `{"outbounds":[{"type":"direct","tag":"direct"}]}`)
-	uiNodeTestFails(t, "removed remote detour", err, "local node Local refers to missing outbound Exit")
 }
 
 func TestUINodeConfigWriterKeepsValues(t *testing.T) {

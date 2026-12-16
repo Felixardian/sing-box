@@ -258,9 +258,6 @@ func TestUINativeModuleRejectsUnsupportedContentAndArguments(t *testing.T) {
 		}
 	}
 	storage := `{"id":"arguments","content":"{}","arguments":{"site":"example.test"}}`
-	if _, err := DescribeModule(storage); err == nil {
-		t.Fatal("obsolete storage arguments accepted")
-	}
 	profile := `{"experimental":{"modules":[` + storage + `]}}`
 	if err := CheckConfig(profile); err == nil {
 		t.Fatal("obsolete profile arguments accepted")
@@ -367,8 +364,7 @@ func TestUINativeModuleDescriptionsSerializeZeroTaskIndex(t *testing.T) {
 	}})
 	profile := nativeModuleTestJSON(t, moduleObject{"experimental": moduleObject{"modules": []option.ModuleOptions{source}}})
 	for name, describe := range map[string]func() (string, error){
-		"standalone": func() (string, error) { return DescribeModule(nativeModuleTestJSON(t, source)) },
-		"profile":    func() (string, error) { return DescribeProfileModule(profile, source.ID) },
+		"profile": func() (string, error) { return DescribeProfileModule(profile, source.ID) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			text, err := describe()
@@ -400,11 +396,6 @@ func TestUINativeModuleRejectsCredentialedURL(t *testing.T) {
 	source.URL = "https://user:pass@example.test/mod.bbmd"
 	if parsed := readModule(source); parsed.Error == "" {
 		t.Fatal("credentialed remote module URL was accepted")
-	}
-	task := NewUIHTTPTask()
-	defer task.Close()
-	if _, err := task.ModuleGet(source.URL, "B-box"); err == nil {
-		t.Fatal("ModuleGet accepted credentialed URL")
 	}
 }
 

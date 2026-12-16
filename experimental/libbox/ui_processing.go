@@ -3,7 +3,6 @@ package libbox
 import (
 	"context"
 	"crypto"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -19,7 +18,6 @@ import (
 
 type uiProcessingState struct {
 	prepared   *httpdebug.PreparedProcessing
-	panels     []modulePanel
 	unregister func()
 }
 
@@ -38,87 +36,12 @@ func SetUIScriptNotificationHandler(handler UIScriptNotificationHandler) {
 	})
 }
 
-func ListUIScriptStorage(directory string) (string, error) {
-	items, err := httpdebug.ListScriptStorage(directory)
-	if err != nil {
-		return "", err
-	}
-	encoded, err := json.Marshal(items)
-	return string(encoded), err
-}
-
-func DeleteUIScriptStorage(directory, namespace, key string) error {
-	return httpdebug.DeleteScriptStorage(directory, namespace, key)
-}
-
-func ClearUIScriptStorage(directory string) error {
-	return httpdebug.ClearScriptStorage(directory)
-}
-
-// UIScriptTask is tied to the processing instance whose profile the Android
-// host admitted. Run waits on IO; Close only signals cancellation.
-type UIScriptTask struct {
-	task *httpdebug.ScriptTask
-}
-
-func (s *CommandServer) NewUIScriptTask(kind string, index int32) (*UIScriptTask, error) {
-	// A reload owns the writer through preparation and activation. Never wait
-	// through it and resolve this index against its replacement profile. Ordinary
-	// probe and recording admission are readers and keep the same instance stable.
-	if !uiCaptureLifecycle.TryRLock() {
-		return nil, errors.New("local service is changing during script execution")
-	}
-	defer uiCaptureLifecycle.RUnlock()
-	if s.Instance() == nil || s.uiProcessingState == nil || s.uiProcessingRoutes == nil {
-		return nil, errors.New("local profile scripts are not running")
-	}
-	task, err := s.uiProcessingState.prepared.RunScript(s.uiProcessingRoutes.ctx, kind, int(index))
-	if err != nil {
-		return nil, err
-	}
-	return &UIScriptTask{task: task}, nil
-}
-
-func (t *UIScriptTask) Close() { t.task.Cancel() }
-func (t *UIScriptTask) Join()  { t.task.Join() }
-
-func (s *CommandServer) NewUIModulePanelTask(moduleID, name string, index int32, automatic bool) (*UIScriptTask, error) {
-	if !uiCaptureLifecycle.TryRLock() {
-		return nil, errors.New("local service is changing during panel execution")
-	}
-	defer uiCaptureLifecycle.RUnlock()
-	if s.Instance() == nil || s.uiProcessingState == nil || s.uiProcessingRoutes == nil || index < 0 {
-		return nil, httpdebug.ErrScriptsInactive
-	}
-	for _, panel := range s.uiProcessingState.panels {
-		if panel.ModuleID == moduleID && panel.Name == name && panel.Index == int(index) && (!automatic || panel.UpdateInterval > 0) {
-			task, err := s.uiProcessingState.prepared.RunPanel(s.uiProcessingRoutes.ctx, int(index), name, automatic)
-			if err != nil {
-				return nil, err
-			}
-			return &UIScriptTask{task: task}, nil
-		}
-	}
-	return nil, httpdebug.ErrScriptUnavailable
-}
-
-func (t *UIScriptTask) Run() (string, error) {
-	result := t.task.Wait()
-	if result.Logs == nil {
-		result.Logs = []string{}
-	}
-	encoded, err := json.Marshal(struct {
-		Result string   `json:"result"`
-		Error  string   `json:"error"`
-		Logs   []string `json:"logs"`
-	}{result.Result, result.Error, result.Logs})
-	return string(encoded), err
-}
-
 func NeedsUIMITMCA(configContent string) (bool, error) {
 	ctx := baseContext(nil)
 	configContent, err := effectiveModuleConfig(ctx, configContent)
-	if err != nil { return false, err }
+	if err != nil {
+		return false, err
+	}
 	options, err := parseConfig(ctx, configContent)
 	if err != nil {
 		return false, err

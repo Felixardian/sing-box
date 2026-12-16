@@ -6,17 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 	"unicode/utf8"
 )
-
-// UIProfileGet retains the caller's subscription User-Agent and URL
-// authentication. Android uses UIHTTPTask.ProfileGet to propagate cancellation.
-func UIProfileGet(link, userAgent string) (*StringBox, error) {
-	task := NewUIHTTPTask()
-	defer task.Close()
-	return task.ProfileGet(link, userAgent)
-}
 
 func (t *UIHTTPTask) ProfileGet(link, userAgent string) (*StringBox, error) {
 	return uiProfileGet(t.ctx, link, userAgent)
@@ -24,16 +15,6 @@ func (t *UIHTTPTask) ProfileGet(link, userAgent string) (*StringBox, error) {
 
 func uiProfileGet(ctx context.Context, link, userAgent string) (*StringBox, error) {
 	return uiGetText(ctx, link, userAgent, 0)
-}
-
-func (t *UIHTTPTask) ModuleGet(link, userAgent string) (*StringBox, error) {
-	root, err := url.Parse(link)
-	if err != nil || root == nil || root.Hostname() == "" || (root.Scheme != "http" && root.Scheme != "https") || root.User != nil {
-		return nil, fmt.Errorf("invalid module URL")
-	}
-	ctx, cancel := context.WithTimeout(t.ctx, time.Minute)
-	defer cancel()
-	return uiGetText(ctx, link, userAgent, 4<<20)
 }
 
 func uiGetText(ctx context.Context, link, userAgent string, limit int64) (*StringBox, error) {

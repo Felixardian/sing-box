@@ -5,29 +5,6 @@ import (
 	"testing"
 )
 
-func TestUICaptureSettingsAreLocalAndRejectRetiredFeatures(t *testing.T) {
-	if _, err := ValidateUICaptureConfig(`{"version":3,"ports":[8443],"extractHosts":true}`); err != nil {
-		t.Fatal(err)
-	}
-	for _, invalid := range []string{
-		`{"rewriteEnabled":true}`, `{"scripts":[]}`, `{"mapLocal":[]}`, `{"version":99}`, `{"tlsOffsets":[]}`,
-		`{"captureNetwork":true}`, `{"captureTlsKeys":true}`, `{"captureNetwork":false}`, `{"captureTlsKeys":false}`,
-		`{"includeHosts":["api.test"]}`, `{"excludeHosts":["private.test"]}`, `{"includeHosts":[]}`, `{"excludeHosts":[]}`,
-		`{"tlsLibraries":["relative.so"]}`, `{"https":true}`, `{"decryptHosts":[]}`, `{"decryptBypassHosts":[]}`, `{"blockQUIC":true}`,
-	} {
-		if _, err := ValidateUICaptureConfig(invalid); err == nil {
-			t.Fatalf("accepted retired or invalid settings: %s", invalid)
-		}
-	}
-	schema, err := GenerateConfigSchema()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(schema.Value, `"http_debug"`) {
-		t.Fatal("retired extension remains in the core schema")
-	}
-}
-
 func TestUICaptureRetiredOptionsMigration(t *testing.T) {
 	original := `{"log":{"level":"warn"},"outbounds":[{"type":"direct","tag":"kept"}],"experimental":{"cache_file":{"enabled":true},"http_debug":{"scripts":[{"invalid":true}]}}}`
 	cleaned, err := RemoveUIRetiredCaptureOptions(original)
@@ -59,5 +36,13 @@ func TestUICaptureRetiredOptionsMigration(t *testing.T) {
 	// Unrelated unknown settings still fail full core validation.
 	if err = CheckConfig(`{"experimental":{"http_debug":{},"unsupported":true}}`); err == nil {
 		t.Fatal("unknown core option was silently removed")
+	}
+}
+
+func TestUICaptureStatusAndStopAreRetiredNoOps(t *testing.T) {
+	StopUICapture()
+	status, err := ReadUICaptureStatus()
+	if err != nil || !strings.Contains(status, `"active":false`) {
+		t.Fatalf("retired capture status: %v %v", status, err)
 	}
 }

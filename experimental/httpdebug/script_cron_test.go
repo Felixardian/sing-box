@@ -49,8 +49,7 @@ func TestScriptsValidateIndependentlyAndCronSchedule(t *testing.T) {
 			t.Fatalf("%s %s: %s != %s", test.cron, test.zone, next, test.next)
 		}
 	}
-	e, _ := testEngine(t, Config{})
-	e.recording.Store(nil)
+	e := testEngine(t)
 	e.scripts = scriptProgram(t, `{"enabled":true,"http":[{"pattern":"/mock$","phase":"request","source":"$done({response:{body:'script-only'}});"}]}`)
 	client := debugClient(t, e, "127.0.0.1:1")
 	response, err := client.Get("http://example.test/mock")
@@ -117,18 +116,9 @@ func TestCronHTTPCallbackCompletionLimitsAndTLSVerification(t *testing.T) {
 	}
 }
 
-func TestCronLifecycleDoesNotRestartOnCaptureAndCancelsRequests(t *testing.T) {
+func TestCronLifecycleCancelsRequestsOnStop(t *testing.T) {
 	StopService()
-	managerMu.Lock()
-	previousStore, previousState := store, lastCaptureState
-	store, lastCaptureState = nil, State{}
-	managerMu.Unlock()
-	t.Cleanup(func() {
-		StopService()
-		managerMu.Lock()
-		store, lastCaptureState = previousStore, previousState
-		managerMu.Unlock()
-	})
+	t.Cleanup(StopService)
 	started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		started <- struct{}{}
@@ -170,12 +160,8 @@ func TestCronLifecycleDoesNotRestartOnCaptureAndCancelsRequests(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("cron did not run")
 	}
-	if err = Start(directory, `{}`, "", nil); err != nil {
-		t.Fatal(err)
-	}
-	Stop()
 	if prepared.cron != runner || runner.ctx.Err() != nil {
-		t.Fatal("recording toggle replaced the cron scheduler")
+		t.Fatal("cron scheduler was replaced while running")
 	}
 	// An overdue, still-running task is skipped, with no catch-up burst.
 	runner.runDue(time.Now().Add(24 * time.Hour))

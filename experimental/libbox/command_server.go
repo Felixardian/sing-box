@@ -31,20 +31,19 @@ import (
 
 type CommandServer struct {
 	*daemon.StartedService
-	ctx               context.Context
-	managedService    *daemon.ManagedService
-	handler           CommandServerHandler
-	platformInterface PlatformInterface
-	platformWrapper   *platformInterfaceWrapper
-	powerManager      *powerreport.Manager
-	oomRecorder       *oomkiller.Recorder
-	grpcServer        *grpc.Server
-	listener          net.Listener
-	uiEgressProbes     uiEgressProbeSet
-	uiReplayTasks      uiReplayTaskSet
+	ctx                context.Context
+	managedService     *daemon.ManagedService
+	handler            CommandServerHandler
+	platformInterface  PlatformInterface
+	platformWrapper    *platformInterfaceWrapper
+	powerManager       *powerreport.Manager
+	oomRecorder        *oomkiller.Recorder
+	grpcServer         *grpc.Server
+	listener           net.Listener
+	uiProbes           uiProbeSet
 	uiRuleSetTasks     uiRuleSetUpdateTasks
 	uiProcessingRoutes *uiRouteLifecycle
-	uiProcessingState *uiProcessingState
+	uiProcessingState  *uiProcessingState
 }
 
 type CommandServerHandler interface {
@@ -190,8 +189,7 @@ func (s *CommandServer) Start() error {
 func (s *CommandServer) Close() {
 	uiCaptureLifecycle.Lock()
 	defer uiCaptureLifecycle.Unlock()
-	s.uiEgressProbes.close()
-	s.uiReplayTasks.close()
+	s.uiProbes.close()
 	s.uiRuleSetTasks.close()
 	s.stopUIProcessing()
 	if s.grpcServer != nil {
@@ -204,14 +202,14 @@ func (s *CommandServer) Close() {
 }
 
 type OverrideOptions struct {
-	AutoRedirect   bool
-	IncludePackage StringIterator
-	ExcludePackage StringIterator
-	ProcessingDirectory string
+	AutoRedirect               bool
+	IncludePackage             StringIterator
+	ExcludePackage             StringIterator
+	ProcessingDirectory        string
 	ProcessingProfileDirectory string
-	MitmCertificate string
-	MitmSigner UICaptureSigner
-	ScriptTimezone string
+	MitmCertificate            string
+	MitmSigner                 UICaptureSigner
+	ScriptTimezone             string
 }
 
 func (s *CommandServer) StartOrReloadService(configContent string, options *OverrideOptions) error {
@@ -219,16 +217,18 @@ func (s *CommandServer) StartOrReloadService(configContent string, options *Over
 	defer uiCaptureLifecycle.Unlock()
 	wasRunning := s.Instance() != nil
 	normalizedContent, err := RemoveUIRetiredCaptureOptions(configContent)
-	if err != nil { return err }
-	var panels []modulePanel
-	normalizedContent, err = expandModuleConfig(s.ctx, normalizedContent, &panels)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
+	normalizedContent, err = expandModuleConfig(s.ctx, normalizedContent, nil)
+	if err != nil {
+		return err
+	}
 	preparedProcessing, err := s.prepareUIProcessing(normalizedContent, options)
 	if err != nil {
 		return err
 	}
-	s.uiEgressProbes.close()
-	s.uiReplayTasks.close()
+	s.uiProbes.close()
 	s.uiRuleSetTasks.close()
 	s.stopUIProcessing()
 	saveConfigSnapshot(normalizedContent)
@@ -244,17 +244,13 @@ func (s *CommandServer) StartOrReloadService(configContent string, options *Over
 		return E.Cause(err, "start or reload service")
 	}
 	s.activateUIProcessing(preparedProcessing, wasRunning)
-	if s.uiProcessingState != nil {
-		s.uiProcessingState.panels = panels
-	}
 	return nil
 }
 
 func (s *CommandServer) CloseService() error {
 	uiCaptureLifecycle.Lock()
 	defer uiCaptureLifecycle.Unlock()
-	s.uiEgressProbes.close()
-	s.uiReplayTasks.close()
+	s.uiProbes.close()
 	s.uiRuleSetTasks.close()
 	s.stopUIProcessing()
 	return s.StartedService.CloseService()

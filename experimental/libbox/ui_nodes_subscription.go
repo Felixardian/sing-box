@@ -306,26 +306,6 @@ func RetainUISubscriptionNodes(current, tags string) (*StringBox, error) {
 	return wrapString(content), nil
 }
 
-// UpdateUISubscriptionNodes retains the single-URL remote-profile behavior:
-// replace all non-local proxies, preserving the configuration's settings.
-// An empty current document starts from the app's default configuration.
-func UpdateUISubscriptionNodes(current, subscription string) (*StringBox, error) {
-	newProfile := strings.TrimSpace(current) == ""
-	if newProfile {
-		current = uiNodeDefaultConfig
-	}
-	update, err := uiApplySubscriptionNodes(current, subscription, nil, true, newProfile)
-	if err != nil {
-		return nil, err
-	}
-	// The compatibility binding has no report channel. Keep it strict rather
-	// than silently discarding unsupported nodes from old Remote profiles.
-	if update.Skipped > 0 {
-		return nil, E.New("subscription contains unsupported proxy nodes: ", update.Warnings)
-	}
-	return wrapString(update.Config), nil
-}
-
 func uiApplySubscriptionNodes(current, subscription string, previous []string, replaceAll, defaultProfile bool) (*UISubscriptionNodeUpdate, error) {
 	ctx := baseContext(nil)
 	parsed := uiSubscriptionParse(ctx, subscription)

@@ -126,7 +126,7 @@ func TestScriptAbortClosesOnlyTheSelectedHTTPExchange(t *testing.T) {
 				origin.EnableHTTP2 = h2
 				origin.StartTLS()
 				defer origin.Close()
-				e, _, ca := mitmEngine(t, Config{})
+				e, ca := mitmEngine(t)
 				e.mitm.H2 = h2
 				defer e.Close()
 				config, _ := json.Marshal(ScriptsConfig{HTTP: []HTTPScript{{RewriteMatch: RewriteMatch{Pattern: "/abort$"}, Phase: phase, Source: "$done({abort:true});"}}})

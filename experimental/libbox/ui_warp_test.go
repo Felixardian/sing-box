@@ -48,10 +48,10 @@ func uiWARPTestEnrollment(t *testing.T, peer, ipv4, ipv6 string) string {
 	}
 	return string(body)
 }
-func uiWARPTestRegister(t *testing.T, ctx context.Context, server *httptest.Server, probe *UIEgressProbe) (string, error) {
+func uiWARPTestRegister(t *testing.T, ctx context.Context, server *httptest.Server, probe *uiProbe) (string, error) {
 	return uiWARPTestRegisterTunnel(t, ctx, server, probe, false)
 }
-func uiWARPTestRegisterTunnel(t *testing.T, ctx context.Context, server *httptest.Server, probe *UIEgressProbe, wireGuard bool) (string, error) {
+func uiWARPTestRegisterTunnel(t *testing.T, ctx context.Context, server *httptest.Server, probe *uiProbe, wireGuard bool) (string, error) {
 	t.Helper()
 	task := newUIWARPRegistrationTask(probe)
 	defer task.Close()
@@ -136,7 +136,7 @@ func TestUIWARPWireGuardRegistrationAndEndpointMerge(t *testing.T) {
 		io.WriteString(w, response)
 	}))
 	defer server.Close()
-	result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, NewUIDirectEgressProbe(), true)
+	result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, newUIDirectProbe(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestUIWARPTwoPhaseRegistrationAndConfigMerge(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	result, err := uiWARPTestRegister(t, context.Background(), server, NewUIDirectEgressProbe())
+	result, err := uiWARPTestRegister(t, context.Background(), server, newUIDirectProbe())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestUIWARPTwoPhaseRegistrationAndConfigMerge(t *testing.T) {
 			io.WriteString(w, uiWARPTestEnrollment(t, peerPEM, "172.16.0.2", "2001:db8::2"))
 		}))
 		defer h2Server.Close()
-		probe := NewUIDirectEgressProbe()
+		probe := newUIDirectProbe()
 		defer probe.Close()
 		h2Result, err := uiWARPRegister(context.Background(), probe, h2Server.URL, "WARP H2", 2)
 		if err != nil {
@@ -407,7 +407,7 @@ func TestUIWARPHTTPFailuresNeverRetryOrExposeResponse(t *testing.T) {
 					io.WriteString(w, `{"errors":[{"message":"mock-secret-api-token mock-secret-private-key"}]}`)
 				}))
 				defer server.Close()
-				result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, NewUIDirectEgressProbe(), tunnel == "wireguard")
+				result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, newUIDirectProbe(), tunnel == "wireguard")
 				if err == nil || result != "" {
 					t.Fatal("HTTP rejection returned a node")
 				}
@@ -439,7 +439,7 @@ func TestUIWARPCancellationAtBothAPIPhases(t *testing.T) {
 				cancelled <- struct{}{}
 			}))
 			defer server.Close()
-			probe := NewUIDirectEgressProbe()
+			probe := newUIDirectProbe()
 			defer probe.Close()
 			result := make(chan error, 1)
 			go func() {
@@ -494,7 +494,7 @@ func TestUIWARPWireGuardAPIEndpoints(t *testing.T) {
 				io.WriteString(w, body)
 			}))
 			defer server.Close()
-			result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, NewUIDirectEgressProbe(), true)
+			result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, newUIDirectProbe(), true)
 			if err != nil || calls.Load() != 1 {
 				t.Fatal("valid WireGuard response failed single-phase registration", err)
 			}
@@ -560,7 +560,7 @@ func TestUIWARPWireGuardRejectsMalformedRegistration(t *testing.T) {
 				io.WriteString(w, test.body)
 			}))
 			defer server.Close()
-			result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, NewUIDirectEgressProbe(), true)
+			result, err := uiWARPTestRegisterTunnel(t, context.Background(), server, newUIDirectProbe(), true)
 			if err == nil || result != "" || calls.Load() != 1 {
 				t.Fatal("invalid registration returned an endpoint or retried the request")
 			}
@@ -575,7 +575,7 @@ func TestUIWARPWireGuardTaskCompatibility(t *testing.T) {
 	peer := uiWARPTestWireGuardPeer(t)
 	body := uiWARPTestWireGuardResponse(t, peer, "AQID", "172.16.0.2", "", map[string]string{"host": "162.159.192.1:2408"})
 	var calls atomic.Int32
-	probe := NewUIDirectEgressProbe()
+	probe := newUIDirectProbe()
 	probe.client.Transport = uiWARPRoundTripper(func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: request}, nil
@@ -629,7 +629,7 @@ func TestUIWARPRejectsMalformedEnrollment(t *testing.T) {
 			}
 			io.WriteString(w, body)
 		}))
-		result, err := uiWARPTestRegister(t, context.Background(), server, NewUIDirectEgressProbe())
+		result, err := uiWARPTestRegister(t, context.Background(), server, newUIDirectProbe())
 		server.Close()
 		if err == nil || result != "" {
 			t.Fatal("invalid enrollment returned a node")
@@ -647,7 +647,7 @@ func TestUIWARPServiceChangeAndTaskReuse(t *testing.T) {
 		io.WriteString(w, `{"id":"mock-device","token":"mock-token"}`)
 	}))
 	defer server.Close()
-	probe := newUIEgressProbe(current.Load, nil)
+	probe := newUIProbe(current.Load, nil)
 	result, err := uiWARPTestRegister(t, context.Background(), server, probe)
 	if err == nil || result != "" || calls.Load() != 1 {
 		t.Fatal("service change allowed enrollment or direct fallback")
@@ -692,7 +692,7 @@ func TestUIWARPCompletedEnrollmentSurvivesCancellation(t *testing.T) {
 	peer, _ := uiWARPTestPeer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	probe := NewUIDirectEgressProbe()
+	probe := newUIDirectProbe()
 	defer probe.Close()
 	probe.client.Transport = uiWARPRoundTripper(func(request *http.Request) (*http.Response, error) {
 		var body io.ReadCloser = io.NopCloser(strings.NewReader(`{"id":"mock-device","token":"mock-token"}`))
@@ -717,7 +717,7 @@ func TestUIWARPCompletedWireGuardRegistrationSurvivesCancellation(t *testing.T) 
 	peer := uiWARPTestWireGuardPeer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	probe := NewUIDirectEgressProbe()
+	probe := newUIDirectProbe()
 	defer probe.Close()
 	body := uiWARPTestWireGuardResponse(t, peer, "AQID", "172.16.0.2", "", map[string]string{"host": "162.159.192.1:2408"})
 	var calls atomic.Int32

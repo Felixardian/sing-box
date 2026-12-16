@@ -39,9 +39,9 @@ func (c *MITMConfig) UnmarshalJSON(data []byte) error {
 }
 
 func (c *MITMConfig) validate() error {
-	// Unlike HTTP recording/rewrite defaults, MITM may serve TLS on any port.
+	// Unlike rewrite/script scope defaults, MITM may serve TLS on any port.
 	// Only explicitly configured names are eligible on those ports.
-	scope := Config{Ports: slices.Clone(c.Ports), Packages: slices.Clone(c.Packages)}
+	scope := scope{ports: slices.Clone(c.Ports), packages: slices.Clone(c.Packages)}
 	if err := scope.validate(); err != nil {
 		return err
 	}

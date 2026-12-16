@@ -1,7 +1,6 @@
 package httpdebug
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -33,71 +31,12 @@ type streamResult struct {
 
 type streamSendFunc func(context.Context, string, []byte, int, bool) error
 
-type activeStream struct {
-	kind string
-	send streamSendFunc
-}
-
 func newStreamID() string {
 	var value [16]byte
 	if _, err := rand.Read(value[:]); err != nil {
 		return ""
 	}
 	return hex.EncodeToString(value[:])
-}
-
-func (e *Engine) registerStream(id, kind string, send streamSendFunc) func() {
-	stream := &activeStream{kind: kind, send: send}
-	e.streamMu.Lock()
-	if e.streams == nil {
-		e.streams = make(map[string]*activeStream)
-	}
-	if id != "" && e.ctx.Err() == nil {
-		e.streams[id] = stream
-	}
-	e.streamMu.Unlock()
-	return func() {
-		e.streamMu.Lock()
-		if e.streams[id] == stream {
-			delete(e.streams, id)
-		}
-		e.streamMu.Unlock()
-	}
-}
-
-func streamIsActive(id string) bool {
-	e := Current()
-	if e == nil || id == "" || e.ctx.Err() != nil {
-		return false
-	}
-	e.streamMu.Lock()
-	_, exists := e.streams[id]
-	e.streamMu.Unlock()
-	return exists
-}
-
-// Injection is admitted against this particular service engine and active flow.
-// Recording may be stopped; injection does not start it or revive a closed flow.
-func (e *Engine) InjectStream(ctx context.Context, id, direction string, opcode int, data []byte) error {
-	if !validID(id) || !streamDirection(direction) {
-		return errors.New("invalid stream ID or direction")
-	}
-	if e == nil || e.ctx.Err() != nil {
-		return errors.New("local service has stopped")
-	}
-	e.streamMu.Lock()
-	stream := e.streams[id]
-	e.streamMu.Unlock()
-	if stream == nil {
-		return errors.New("stream is no longer active")
-	}
-	if err := validateStreamPayload(stream.kind, opcode, data); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(e.ctx, cancel)
-	defer func() { stop(); cancel() }()
-	return stream.send(ctx, direction, data, opcode, true)
 }
 
 func streamDirection(direction string) bool { return direction == "client" || direction == "server" }
@@ -141,15 +80,11 @@ func (e *Engine) WantsRawTCP(metadata Metadata) bool {
 	if metadata.Protocol == "tls" || metadata.Protocol == "http" {
 		return false
 	}
-	config := e.recording.Load()
-	if config != nil && config.RawTCP && config.candidate(metadata) {
-		return true
-	}
 	if e.scripts == nil || len(e.scripts.stream) == 0 {
 		return false
 	}
 	scope := e.scripts.scope
-	scope.RawTCP = true
+	scope.rawTCP = true
 	if !scope.candidate(metadata) {
 		return false
 	}
@@ -171,53 +106,6 @@ func (e *Engine) wantsWebSocket(metadata Metadata) bool {
 		}
 	}
 	return false
-}
-
-func (e *Engine) beginStreamMessage(metadata Metadata, kind, direction string, opcode int, injected, dropped bool) string {
-	metadata.Direction, metadata.Opcode = direction, opcode
-	metadata.Injected, metadata.Dropped = injected, dropped
-	protocol, method := "WebSocket", "WS"
-	if kind == "tcp" {
-		protocol, method, metadata.RawTCP = "TCP", "TCP", true
-		if metadata.TLS != nil || metadata.Protocol == "tls" {
-			protocol = "TLS/TCP"
-		}
-	}
-	request := &http.Request{Method: method, Proto: protocol, Header: make(http.Header),
-		URL: &url.URL{}, Body: io.NopCloser(bytes.NewReader(nil))}
-	request.URL, _ = url.Parse(streamAddress(metadata, kind))
-	if request.URL == nil {
-		return ""
-	}
-	if opcode == 1 {
-		request.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	} else {
-		request.Header.Set("Content-Type", "application/octet-stream")
-	}
-	id := e.beginRecord(metadata, request, true)
-	if id != "" {
-		e.store.response(id, &http.Response{Proto: protocol, Header: request.Header.Clone(), ContentLength: -1,
-			Body: io.NopCloser(bytes.NewReader(nil))})
-		e.store.bodyComplete(id, direction == "client") // The opposite direction is empty.
-		e.recordedRequests.Add(1)
-		if dropped {
-			e.store.addNote(id, "Message dropped by stream script; saved payload was not forwarded")
-		}
-		if injected {
-			e.store.addNote(id, "Injected stream message")
-		}
-	}
-	return id
-}
-
-func (e *Engine) recordStreamMessage(metadata Metadata, kind, direction string, opcode int, payload []byte, injected, dropped bool) string {
-	id := e.beginStreamMessage(metadata, kind, direction, opcode, injected, dropped)
-	if id != "" {
-		e.store.appendBody(id, direction == "server", payload)
-		e.store.bodyComplete(id, direction == "server")
-		e.store.finish(id)
-	}
-	return id
 }
 
 // Serialize every writer to a direction, including manual and script injection.

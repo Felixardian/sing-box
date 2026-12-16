@@ -2,9 +2,27 @@ package libbox
 
 import (
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 )
+
+// updateSubscriptionNodesForTest exercises the strict replace-all subscription
+// update through the retained internal apply path.
+func updateSubscriptionNodesForTest(current, subscription string) (*StringBox, error) {
+	newProfile := strings.TrimSpace(current) == ""
+	if newProfile {
+		current = uiNodeDefaultConfig
+	}
+	update, err := uiApplySubscriptionNodes(current, subscription, nil, true, newProfile)
+	if err != nil {
+		return nil, err
+	}
+	if update.Skipped > 0 {
+		return nil, errors.New("subscription contains unsupported proxy nodes: " + update.Warnings)
+	}
+	return wrapString(update.Config), nil
+}
 
 func TestUINodeSubscriptionSourceReportsUnsupportedNodes(t *testing.T) {
 	current := uiNodeLocalPrefix + `["Local"]` + "\n" + `{"outbounds":[{"type":"direct","tag":"direct"},
@@ -55,7 +73,7 @@ func TestUINodeSubscriptionSourceReportsUnsupportedNodes(t *testing.T) {
 	}
 	// The legacy StringBox binding cannot show a warning report, so it keeps
 	// rejecting partial updates instead of silently applying them.
-	if result, err := UpdateUISubscriptionNodes(current, valid+"\nvless://SECRET@203.0.113.2:443?type=kcp"); result != nil || err == nil || !strings.Contains(err.Error(), "unsupported proxy nodes") {
+	if result, err := updateSubscriptionNodesForTest(current, valid+"\nvless://SECRET@203.0.113.2:443?type=kcp"); result != nil || err == nil || !strings.Contains(err.Error(), "unsupported proxy nodes") {
 		t.Errorf("legacy update silently dropped unsupported nodes: result=%v, err=%v", result, err)
 	}
 }
@@ -141,7 +159,7 @@ func TestUINodeSubscriptionRefusedVMessUsesItsJSONName(t *testing.T) {
 
 func uiSubscriptionTestUpdate(t *testing.T, current, subscription string) string {
 	t.Helper()
-	result, err := UpdateUISubscriptionNodes(current, subscription)
+	result, err := updateSubscriptionNodesForTest(current, subscription)
 	return uiNodeTestValue(t, "subscription update", result, err)
 }
 
@@ -253,7 +271,7 @@ func TestUINodeSubscriptionRejectInvalidAndEmptyUpdates(t *testing.T) {
 		{"cyclic detours", `{"outbounds":[` + uiNodeTestVia("One", "198.51.100.1", "Two") + `,` + uiNodeTestVia("Two", "198.51.100.2", "One") + `]}`, "detour"},
 	} {
 		t.Run(item.name, func(t *testing.T) {
-			result, err := UpdateUISubscriptionNodes(`{}`, item.subscription)
+			result, err := updateSubscriptionNodesForTest(`{}`, item.subscription)
 			if result != nil || err == nil || !strings.Contains(err.Error(), item.reason) {
 				t.Errorf("invalid update: result=%v, err=%v, want %s", result, err, item.reason)
 			}
@@ -261,12 +279,12 @@ func TestUINodeSubscriptionRejectInvalidAndEmptyUpdates(t *testing.T) {
 	}
 	secret := strings.Replace(uiNodeTestNode("Private", "198.51.100.1"), `"password":"password"`, `"password":"SECRETSECRET"`, 1)
 	secret = strings.Replace(secret, "aes-256-gcm", "nonesuch", 1)
-	_, err := UpdateUISubscriptionNodes(`{}`, `{"outbounds":[`+secret+`]}`)
+	_, err := updateSubscriptionNodesForTest(`{}`, `{"outbounds":[`+secret+`]}`)
 	if err == nil || strings.Contains(err.Error(), "SECRETSECRET") {
 		t.Errorf("invalid node leaked credentials: %v", err)
 	}
 	for _, key := range []string{"outbounds", "endpoints"} {
-		_, err := UpdateUISubscriptionNodes(`{"`+key+`":{}}`, `[`+valid+`]`)
+		_, err := updateSubscriptionNodesForTest(`{"`+key+`":{}}`, `[`+valid+`]`)
 		uiNodeTestFails(t, "non-list "+key, err, key+" must be a JSON array")
 	}
 }
@@ -326,7 +344,7 @@ func TestUINodeSubscriptionRefuseMissingStableReferences(t *testing.T) {
 		{"local detour", uiNodeLocalPrefix + `["Local"]` + "\n" + `{"outbounds":[` + old + `,` + uiNodeTestVia("Local", "198.51.100.2", "Old") + `]}`, "outbounds[0].detour"},
 	} {
 		t.Run(item.name, func(t *testing.T) {
-			result, err := UpdateUISubscriptionNodes(item.current, `[`+uiNodeTestNode("New", "203.0.113.1")+`]`)
+			result, err := updateSubscriptionNodesForTest(item.current, `[`+uiNodeTestNode("New", "203.0.113.1")+`]`)
 			if result != nil || err == nil || err.Error() != "missing outbound Old is still used at "+item.path {
 				t.Errorf("lost stable reference: %v, %v", result, err)
 			}
@@ -371,7 +389,7 @@ func TestUINodeSubscriptionDetoursCanUseRetainedLocalNodes(t *testing.T) {
 		t.Errorf("same-name detour left a previous group-routing cycle: %s", renamed)
 	}
 	empty := `{"outbounds":[{"type":"selector","tag":"proxy","outbounds":["ViaGroup"]},` + uiNodeTestNode("ViaGroup", "198.51.100.2") + `]}`
-	_, err := UpdateUISubscriptionNodes(empty, `[`+uiNodeTestVia("ViaGroup", "203.0.113.1", "proxy")+`]`)
+	_, err := updateSubscriptionNodesForTest(empty, `[`+uiNodeTestVia("ViaGroup", "203.0.113.1", "proxy")+`]`)
 	uiNodeTestFails(t, "group cycle without a fallback", err, "group proxy would be left without a member")
 }
 
@@ -385,7 +403,7 @@ func TestUINodeSubscriptionDoesNotBindDiscardedGroupsToLocalNames(t *testing.T) 
 		{"Clash", clash},
 	} {
 		t.Run(item.name, func(t *testing.T) {
-			result, err := UpdateUISubscriptionNodes(current, item.subscription)
+			result, err := updateSubscriptionNodesForTest(current, item.subscription)
 			uiNodeTestFails(t, "discarded group", err, "subscription node ViaGroup refers to discarded subscription group proxy")
 			if result != nil {
 				t.Errorf("discarded group was rebound to local proxy: %s", result.Value)

@@ -296,18 +296,9 @@ func TestPersistentStoreAPIIsScopedSharedWithCronAndHasNoCallQuota(t *testing.T)
 	expectScriptValue(t, store, "shared", "key", "committed", true)
 }
 
-func TestScriptStorageSurvivesPreparationReloadAndCaptureClear(t *testing.T) {
+func TestScriptStorageSurvivesPreparationReload(t *testing.T) {
 	StopService()
-	managerMu.Lock()
-	previousStore, previousState := store, lastCaptureState
-	store, lastCaptureState = nil, State{}
-	managerMu.Unlock()
-	t.Cleanup(func() {
-		StopService()
-		managerMu.Lock()
-		store, lastCaptureState = previousStore, previousState
-		managerMu.Unlock()
-	})
+	t.Cleanup(StopService)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "routed") }))
 	defer origin.Close()
 	config := &ScriptsConfig{Enabled: true, HTTP: []HTTPScript{{
@@ -353,13 +344,8 @@ func TestScriptStorageSurvivesPreparationReloadAndCaptureClear(t *testing.T) {
 	}
 	storeScriptValue(t, first.scripts.storage, "stable", "key", "written-after-prepare")
 	ActivateProcessing(second, dial, nil)
-	if err = Start(directory, "{}", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	store.Clear()
-	Stop()
 	if body := exchange(); body != "written-after-prepare" {
-		t.Fatal("reload or recording cleared script data", body)
+		t.Fatal("reload cleared script data", body)
 	}
 	StopService()
 	reopened, err := openScriptStore(filepath.Join(directory, "script-storage"))
@@ -367,43 +353,6 @@ func TestScriptStorageSurvivesPreparationReloadAndCaptureClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectScriptValue(t, reopened, "stable", "key", "written-after-prepare", true)
-}
-
-func TestScriptStorageManagementListDeleteClear(t *testing.T) {
-	directory := t.TempDir()
-	store, err := openScriptStore(filepath.Join(directory, "script-storage"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	storeScriptValue(t, store, "alpha", "k1", "v1")
-	storeScriptValue(t, store, "alpha", "k2", "v2")
-	storeScriptValue(t, store, "beta", "only", "val")
-
-	listed, err := ListScriptStorage(directory)
-	if err != nil || len(listed) != 2 || listed[0].Namespace != "alpha" || len(listed[0].Entries) != 2 || listed[1].Namespace != "beta" {
-		t.Fatalf("ListScriptStorage unexpected: %+v %v", listed, err)
-	}
-	if err := DeleteScriptStorage(directory, "alpha", "k1"); err != nil {
-		t.Fatal(err)
-	}
-	listed, err = ListScriptStorage(directory)
-	if err != nil || len(listed) != 2 || len(listed[0].Entries) != 1 || listed[0].Entries[0].Key != "k2" {
-		t.Fatalf("DeleteScriptStorage single key unexpected: %+v %v", listed, err)
-	}
-	if err := DeleteScriptStorage(directory, "beta", ""); err != nil {
-		t.Fatal(err)
-	}
-	listed, err = ListScriptStorage(directory)
-	if err != nil || len(listed) != 1 || listed[0].Namespace != "alpha" {
-		t.Fatalf("DeleteScriptStorage namespace unexpected: %+v %v", listed, err)
-	}
-	if err := ClearScriptStorage(directory); err != nil {
-		t.Fatal(err)
-	}
-	listed, err = ListScriptStorage(directory)
-	if err != nil || len(listed) != 0 {
-		t.Fatalf("ClearScriptStorage unexpected: %+v %v", listed, err)
-	}
 }
 
 func TestPersistentStoreWriteNullAndUndefinedDeleteKey(t *testing.T) {

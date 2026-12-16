@@ -25,13 +25,12 @@ import (
 type DialFunc func(context.Context) (net.Conn, error)
 
 type Engine struct {
-	recording            atomic.Pointer[Config]
 	rewrite              *RewriteProgram
 	mitm                 *MITMConfig
 	scripts              *ScriptProgram
 	scriptEnvironment    scriptEnvironment
 	ca                   *authority
-	store                *Store
+	directory            string
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	mu                   sync.Mutex
@@ -39,8 +38,6 @@ type Engine struct {
 	closed               bool
 	connections          map[net.Conn]context.CancelFunc
 	packetConnections    map[net.PacketConn]context.CancelFunc
-	streamMu             sync.Mutex
-	streams              map[string]*activeStream
 	preparing            map[*tlsSelection]struct{}
 	skipped              atomic.Int64
 	warning              atomic.Pointer[string]
@@ -51,48 +48,37 @@ type Engine struct {
 	plaintextConnections atomic.Int64
 	plaintextBytes       atomic.Int64
 	parsedRequests       atomic.Int64
-	filteredRequests     atomic.Int64
-	recordedRequests     atomic.Int64
 }
 
-func newEngine(config Config, store *Store) *Engine {
-	e := &Engine{store: store, connections: make(map[net.Conn]context.CancelFunc), packetConnections: make(map[net.PacketConn]context.CancelFunc), streams: make(map[string]*activeStream), preparing: make(map[*tlsSelection]struct{})}
-	e.recording.Store(&config)
+func newEngine(directory string) *Engine {
+	e := &Engine{directory: directory, connections: make(map[net.Conn]context.CancelFunc), packetConnections: make(map[net.PacketConn]context.CancelFunc), preparing: make(map[*tlsSelection]struct{})}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	return e
 }
 
 func (e *Engine) Candidate(metadata Metadata) bool {
-	config := e.recording.Load()
-	if e.mitm.candidate(metadata) {
-		return true
-	}
 	if metadata.Protocol == "tls" {
-		return config != nil && config.ExtractHosts && config.candidate(metadata)
+		return e.mitm.candidate(metadata)
 	}
-	return config != nil && config.candidate(metadata) || e.httpProgram(metadata) != nil || e.WantsRawTCP(metadata) || e.wantsWebSocket(metadata)
+	return e.httpProgram(metadata) != nil || e.WantsRawTCP(metadata) || e.wantsWebSocket(metadata)
 }
 
 func (e *Engine) Matches(metadata Metadata) bool {
 	if metadata.Protocol == "tls" {
 		return e.mitm.matches(metadata)
 	}
-	config := e.recording.Load()
-	return config != nil && config.matches(metadata) || e.httpProgram(metadata) != nil || e.WantsRawTCP(metadata) || e.wantsWebSocket(metadata)
+	return e.httpProgram(metadata) != nil || e.WantsRawTCP(metadata) || e.wantsWebSocket(metadata)
 }
 
 func (e *Engine) WantsQUIC(metadata Metadata) bool {
 	metadata.Protocol = "tls"
-	config := e.recording.Load()
-	return config != nil && config.ExtractHosts && config.candidate(metadata) ||
-		e.mitm.candidate(metadata) && (e.mitm.BlockQUIC || e.H3Enabled())
+	return e.mitm.candidate(metadata) && (e.mitm.BlockQUIC || e.H3Enabled())
 }
 
 // The caller must have observed a QUIC ClientHello, never just an IP/UDP port.
 func (e *Engine) RejectQUIC(metadata Metadata) bool {
 	metadata.Protocol = "tls"
 	metadata.sniffedSNI = true
-	e.Observe(metadata, "QUIC")
 	if !e.mitm.matches(metadata) || !e.mitm.BlockQUIC || e.H3Enabled() {
 		return false
 	}
@@ -206,7 +192,6 @@ func (e *Engine) serve(ctx context.Context, conn net.Conn, metadata Metadata, di
 			defer upstream.Close()
 			return e.serveTCP(ctx, conn, upstream, metadata)
 		}
-		metadata.CaptureSource = "HTTP"
 		e.plaintextConnections.Add(1)
 	}
 	defer transport.CloseIdleConnections()
@@ -232,7 +217,6 @@ func (e *Engine) serve(ctx context.Context, conn net.Conn, metadata Metadata, di
 			e.tlsNoRequest.Add(1)
 			reason := "TLS handshake completed but no HTTP request was received; possible certificate pinning or client cancellation"
 			writeLog("warn", reason+"; connection="+metadata.ConnectionID+" host="+metadata.Host)
-			e.recordTLSDiagnostic(metadata, reason, nil)
 		}
 	}()
 	base := &http.Server{
@@ -296,10 +280,7 @@ func newTransport(dial DialFunc) *http.Transport {
 	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			start := time.Now()
-			conn, err := dial(ctx)
-			recordDialTiming(ctx, max(0, time.Since(start).Milliseconds()), -1, true)
-			return conn, err
+			return dial(ctx)
 		},
 		DisableCompression: true, ExpectContinueTimeout: time.Second,
 		MaxResponseHeaderBytes: int64(^uint64(0)>>1) - 4096,
@@ -337,25 +318,14 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 			requestHost = normalizeHost(requestURL.Hostname())
 			requestMetadata.Host = requestHost
 		}
-		id := ""
 		e.parsedRequests.Add(1)
-		id = e.beginRecording(requestMetadata, display)
-		if id != "" {
-			e.recordedRequests.Add(1)
-		} else {
-			e.filteredRequests.Add(1)
-		}
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				e.store.setError(id, errors.New("HTTP response stream aborted"))
-				e.store.finish(id)
 				panic(recovered)
 			}
-			e.store.finish(id)
 		}()
 		if err != nil || requestHost == "" || requestURL.User != nil {
-			e.store.setError(id, errors.New("invalid request authority"))
-			e.writeError(w, request, id, "Invalid request authority", http.StatusBadRequest)
+			e.writeError(w, request, "Invalid request authority", http.StatusBadRequest)
 			return
 		}
 		if metadata.Protocol == "tls" {
@@ -365,14 +335,12 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 			}
 			if requestHost != normalizeHost(metadata.Host) || port != strconv.Itoa(int(metadata.Port)) {
 				// HTTP/2 clients can retry this origin on its own TLS connection.
-				e.store.setError(id, errors.New("request authority differs from the intercepted TLS origin"))
-				e.writeError(w, request, id, "Reconnect using this origin's own TLS connection", http.StatusMisdirectedRequest)
+				e.writeError(w, request, "Reconnect using this origin's own TLS connection", http.StatusMisdirectedRequest)
 				return
 			}
 		}
 		if request.Method == http.MethodConnect {
-			e.store.setError(id, errors.New("nested CONNECT is not supported"))
-			e.writeError(w, request, id, "Nested CONNECT is not supported", http.StatusNotImplemented)
+			e.writeError(w, request, "Nested CONNECT is not supported", http.StatusNotImplemented)
 			return
 		}
 		request.URL = display.URL
@@ -383,12 +351,8 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 		}()
 		originalURL := *request.URL
 		program := e.httpProgram(metadata)
-		scriptID := id
-		if scriptID == "" {
-			scriptID = rand.Text()
-		}
+		scriptID := rand.Text()
 		note := func(message string) {
-			e.store.addNote(id, message)
 			writeLog("debug", "HTTP processing; connection="+metadata.ConnectionID+" request="+scriptID+": "+message)
 		}
 		var local *http.Response
@@ -413,7 +377,6 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				_ = controller.SetReadDeadline(time.Time{})
 			}
 			if err != nil {
-				e.store.setError(id, err)
 				if errors.Is(err, errScriptAbort) {
 					panic(http.ErrAbortHandler)
 				}
@@ -422,39 +385,12 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				if errors.Is(err, errRewriteSize) {
 					status = http.StatusRequestEntityTooLarge
 				}
-				e.writeError(w, request, id, "B-box: request processing failed; see request details or service logs", status)
+				e.writeError(w, request, "B-box: request processing failed; see service logs", status)
 				return
 			}
-			e.store.rewrittenRequest(id, request, originalURL.String())
 			if !sameRewriteOrigin(request.URL, &originalURL) {
 				note("Mapped destination uses sing-box routing; connection metadata describes the original client route")
 			}
-		}
-		localFromBreakpoint := false
-		if local == nil {
-			// A locally answered request is never sent; only its response can pause.
-			var changed bool
-			local, changed, err = e.pauseRequest(request, id, note)
-			if err != nil {
-				e.store.setError(id, err)
-				if errors.Is(err, errBreakpointAbort) {
-					panic(http.ErrAbortHandler)
-				}
-				e.writeError(w, request, id, "B-box: request breakpoint failed; see request details or service logs", http.StatusBadGateway)
-				return
-			}
-			if local != nil {
-				localFromBreakpoint = true
-			}
-			if changed {
-				e.store.rewrittenRequest(id, request, originalURL.String())
-				if !sameRewriteOrigin(request.URL, &originalURL) {
-					note("Mapped destination uses sing-box routing; connection metadata describes the original client route")
-				}
-			}
-		}
-		if request.Body != nil && request.Body != http.NoBody {
-			request.Body = &tapBody{ReadCloser: request.Body, store: e.store, id: id, expected: request.ContentLength, trailers: request.Trailer, engine: e}
 		}
 		proxy := &httputil.ReverseProxy{
 			Rewrite: func(r *httputil.ProxyRequest) {
@@ -464,7 +400,7 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				}
 				r.Out.URL.User = nil
 				// ReverseProxy otherwise cleans query parameters before Rewrite.
-				// Debugging must preserve the client's original request target.
+				// Processing must preserve the client's original request target.
 				r.Out.URL.RawQuery = r.In.URL.RawQuery
 				r.Out.Host = r.In.Host
 				// Preserve client-supplied forwarding headers without adding our own.
@@ -482,87 +418,65 @@ func (e *Engine) handler(metadata Metadata, target *url.URL, transport http.Roun
 				var err error
 				if local != nil {
 					response = local
-					e.store.setTimings(id, localExchangeTimings(0), time.Time{})
+				} else if sameRewriteOrigin(request.URL, &originalURL) {
+					response, err = transport.RoundTrip(r)
+				} else if mapped != nil {
+					response, err = mapped.RoundTrip(r)
 				} else {
-					traced, trace := beginRequestTiming(r)
-					if sameRewriteOrigin(request.URL, &originalURL) {
-						response, err = transport.RoundTrip(traced)
-					} else if mapped != nil {
-						response, err = mapped.RoundTrip(traced)
-					} else {
-						err = errors.New("mapped destination requires a sing-box route dialer")
-					}
-					if err != nil {
-						e.store.setTimings(id, trace.finish(false), time.Time{})
-						return nil, err
-					}
-					e.store.setTimings(id, trace.finish(true), time.Now())
+					err = errors.New("mapped destination requires a sing-box route dialer")
 				}
-				if !localFromBreakpoint {
-					if program != nil {
-						if err = program.response(request, response, scriptID, originalURL.String(), note); err != nil {
-							response.Body.Close()
-							return nil, err
-						}
-					}
-					if err = e.pauseResponse(request, response, id, note); err != nil {
+				if err != nil {
+					return nil, err
+				}
+				if program != nil {
+					if err = program.response(request, response, scriptID, originalURL.String(), note); err != nil {
 						response.Body.Close()
 						return nil, err
 					}
 				}
-				e.store.response(id, response)
-				if response.StatusCode == http.StatusSwitchingProtocols && strings.EqualFold(response.Header.Get("Upgrade"), "websocket") {
-					body, reason, wrapErr := e.wrapWebSocket(request.Context(), request, response, requestMetadata, id)
+				// Only a WebSocket stream script needs frame inspection; otherwise
+				// the upgraded connection passes through untouched.
+				if response.StatusCode == http.StatusSwitchingProtocols && strings.EqualFold(response.Header.Get("Upgrade"), "websocket") && e.wantsWebSocket(requestMetadata) {
+					body, reason, wrapErr := e.wrapWebSocket(request.Context(), request, response, requestMetadata, scriptID)
 					if wrapErr != nil {
 						response.Body.Close()
 						return nil, wrapErr
 					}
 					if body != nil {
 						response.Body = body
-						e.store.webSocket(id)
 					}
 					if reason != "" {
 						note(reason)
 					}
-				}
-				if response.StatusCode != http.StatusSwitchingProtocols && response.Body != nil && response.Body != http.NoBody {
-					response.Body = &tapBody{ReadCloser: response.Body, store: e.store, id: id, response: true, expected: response.ContentLength, trailers: response.Trailer, engine: e}
 				}
 				return response, nil
 			}),
 			FlushInterval: -1, // SSE and other streaming responses are visible immediately.
 			ErrorLog:      log.New(io.Discard, "", 0),
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				e.store.setError(id, err)
-				if errors.Is(err, errScriptAbort) || errors.Is(err, errBreakpointAbort) {
+				if errors.Is(err, errScriptAbort) {
 					panic(http.ErrAbortHandler)
 				}
 				e.reportError("Upstream HTTP " + metadata.Host + ": " + err.Error())
-				e.writeError(w, r, id, "B-box: upstream connection failed; see HTTP debugging details", http.StatusBadGateway)
+				e.writeError(w, r, "B-box: upstream connection failed; see service logs", http.StatusBadGateway)
 			},
 		}
 		proxy.ServeHTTP(w, request)
 	})
 }
 
-// Record local errors through the writer that sends them. Constructing a saved
-// response before writing would fabricate bodies on HEAD, abort or write failure.
-func (e *Engine) writeError(w http.ResponseWriter, request *http.Request, id, message string, status int) {
+func (e *Engine) writeError(w http.ResponseWriter, request *http.Request, message string, status int) {
 	if request.Context().Err() != nil {
 		return
 	}
-	writer := &errorResponseWriter{ResponseWriter: w, engine: e, request: request, id: id}
+	writer := &errorResponseWriter{ResponseWriter: w, engine: e, request: request}
 	http.Error(writer, message, status)
-	if writer.wroteHeader && writer.err == nil && request.Context().Err() == nil {
-		e.store.bodyComplete(id, true)
-	}
 }
 
 type errorResponseWriter struct {
 	http.ResponseWriter
 	engine      *Engine
 	request     *http.Request
-	id          string
 	wroteHeader bool
 	err         error
 }
@@ -594,11 +508,6 @@ func (w *errorResponseWriter) WriteHeader(status int) {
 		return
 	}
 	w.wroteHeader = true
-	w.engine.store.response(w.id, &http.Response{
-		StatusCode: status, Proto: w.request.Proto, Header: w.Header().Clone(),
-		// Completion is published only after http.Error's writes succeed.
-		Body: io.NopCloser(strings.NewReader("")), ContentLength: -1,
-	})
 }
 
 func (w *errorResponseWriter) Write(p []byte) (int, error) {
@@ -606,90 +515,21 @@ func (w *errorResponseWriter) Write(p []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	n, err := w.ResponseWriter.Write(p)
-	// net/http accepts and discards the representation on HEAD. It is not an
-	// actual response body and must not appear in capture or HAR.
 	if n > 0 && w.request.Method != http.MethodHead {
 		w.engine.plaintextBytes.Add(int64(n))
-		w.engine.store.appendBody(w.id, true, p[:n])
 	}
 	if err == nil && n != len(p) {
 		err = io.ErrShortWrite
 	}
 	if err != nil {
 		w.err = err
-		w.engine.store.setError(w.id, err)
 	}
 	return n, err
-}
-
-// Observe records only the visible name, never a fabricated decrypted request.
-// Domain observations do not imply that TLS plaintext was captured.
-func (e *Engine) Observe(metadata Metadata, protocol string) {
-	metadata.Protocol = "tls"
-	if !validHost(normalizeHost(metadata.Host)) {
-		return
-	}
-	e.mu.Lock()
-	closed := e.closed
-	e.mu.Unlock()
-	config := e.recording.Load()
-	if closed || config == nil || !config.ExtractHosts || !config.candidate(metadata) {
-		return
-	}
-	request := &http.Request{Method: "TLS", Proto: protocol, Header: make(http.Header),
-		URL: &url.URL{Scheme: "https", Host: net.JoinHostPort(metadata.Host, strconv.Itoa(int(metadata.Port)))}}
-	// The observation is written once, by finish, outside the engine lock.
-	record := e.store.add(metadata, request, config.BodyLimit, true)
-	if record == nil {
-		return
-	}
-	id := record.ID
-	e.store.domainOnly(id)
-	if metadata.ProcessingReason != "" {
-		e.store.addNote(id, metadata.ProcessingReason)
-	}
-	e.store.finish(id)
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-type tapBody struct {
-	io.ReadCloser
-	store    *Store
-	id       string
-	response bool
-	expected int64
-	read     atomic.Int64
-	trailers http.Header
-	engine   *Engine
-}
-
-func (b *tapBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if n > 0 {
-		b.read.Add(int64(n))
-		if b.engine != nil {
-			b.engine.plaintextBytes.Add(int64(n))
-		}
-		b.store.appendBody(b.id, b.response, p[:n])
-	}
-	if err == io.EOF {
-		b.store.bodyComplete(b.id, b.response)
-		b.store.trailers(b.id, b.response, b.trailers)
-	} else if err != nil {
-		b.store.setError(b.id, err)
-	}
-	return n, err
-}
-
-func (b *tapBody) Close() error {
-	if b.expected >= 0 && b.read.Load() == b.expected {
-		b.store.bodyComplete(b.id, b.response)
-	}
-	return b.ReadCloser.Close()
-}
 
 type bufferedConn struct {
 	net.Conn

@@ -2,7 +2,6 @@ package httpdebug
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -44,7 +43,7 @@ func (t *ScriptTask) Wait() ScriptRunResult {
 	return output
 }
 
-// One runner belongs to one activated profile. Automatic Cron/event and manual
+// One runner belongs to one activated profile. Automatic cron/event
 // invocations share admission, task identity and the service shutdown wait.
 type scriptTaskRunner struct {
 	ctx         context.Context
@@ -62,50 +61,7 @@ func newScriptTaskRunner(parent context.Context, program *ScriptProgram, environ
 	return &scriptTaskRunner{ctx: ctx, cancel: cancel, program: program, environment: environment, running: make(map[scriptTaskKey]bool)}
 }
 
-// RunScript starts an enabled Cron, event or generic task from the currently
-// activated configuration. Index is its original position in the kind's array.
-// The platform also checks the profile revision before calling this entrypoint.
-func RunScript(ctx context.Context, kind string, index int) (*ScriptTask, error) {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	if profileProcessing == nil || profileProcessing.tasks == nil {
-		return nil, ErrScriptsInactive
-	}
-	return profileProcessing.tasks.runManual(ctx, kind, index)
-}
-
-func (p *PreparedProcessing) RunScript(ctx context.Context, kind string, index int) (*ScriptTask, error) {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	if p == nil || profileProcessing != p || p.tasks == nil {
-		return nil, ErrScriptsInactive
-	}
-	return p.tasks.runManual(ctx, kind, index)
-}
-
-func (r *scriptTaskRunner) runManual(ctx context.Context, kind string, index int) (*ScriptTask, error) {
-	job, found := r.program.tasks[scriptTaskKey{kind, index}]
-	if !found {
-		return nil, ErrScriptUnavailable
-	}
-	return r.start(ctx, job, true, nil)
-}
-
-func (p *PreparedProcessing) RunPanel(ctx context.Context, index int, name string, automatic bool) (*ScriptTask, error) {
-	managerMu.Lock()
-	defer managerMu.Unlock()
-	if p == nil || profileProcessing != p || p.tasks == nil {
-		return nil, ErrScriptsInactive
-	}
-	job, found := p.tasks.program.tasks[scriptTaskKey{"generic", index}]
-	if !found || name == "" {
-		return nil, ErrScriptUnavailable
-	}
-	job.panelName, job.panelAuto = name, automatic
-	return p.tasks.start(ctx, job, true, nil)
-}
-
-func (r *scriptTaskRunner) start(parent context.Context, job compiledTask, manual bool, finished func()) (*ScriptTask, error) {
+func (r *scriptTaskRunner) start(parent context.Context, job compiledTask, finished func()) (*ScriptTask, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.ctx.Err() != nil {
@@ -126,7 +82,7 @@ func (r *scriptTaskRunner) start(parent context.Context, job compiledTask, manua
 		defer r.wg.Done()
 		defer stop()
 		defer cancel()
-		task.output, _ = runTaskScript(ctx, job, r.program.limit, r.environment, manual)
+		task.output, _ = runTaskScript(ctx, job, r.program.limit, r.environment)
 		r.mu.Lock()
 		delete(r.running, job.key)
 		r.mu.Unlock()
@@ -152,7 +108,7 @@ func (r *scriptTaskRunner) notify(event string) error {
 		if job.event != event {
 			continue
 		}
-		if _, err := r.start(r.ctx, job, false, nil); err != nil {
+		if _, err := r.start(r.ctx, job, nil); err != nil {
 			if errors.Is(err, ErrScriptBusy) {
 				writeLog("warn", job.label+": previous invocation is still running; event skipped")
 				continue
@@ -195,14 +151,11 @@ func (r *scriptTaskRunner) Close() {
 	r.wg.Wait()
 }
 
-func runTaskScript(parent context.Context, job compiledTask, bodyLimit int64, environment scriptEnvironment, manual bool) (output ScriptRunResult, err error) {
+func runTaskScript(parent context.Context, job compiledTask, bodyLimit int64, environment scriptEnvironment) (output ScriptRunResult, err error) {
 	output = ScriptRunResult{Result: "null", Logs: []string{}}
 	ctx, cancel := scriptContext(parent, job.options.TimeoutMS)
 	defer cancel()
 	invocation := job.key.kind
-	if manual {
-		invocation = "manual " + invocation
-	}
 	writeLog("info", job.label+": "+invocation+" started")
 	defer func() {
 		if err != nil {
@@ -229,30 +182,14 @@ func runTaskScript(parent context.Context, job compiledTask, bodyLimit int64, en
 	}
 	cleanup := func() {}
 	defer func() { cleanup() }()
-	var stringify goja.Callable
 	err = executeScript(ctx, program, job.label, job.key.kind, job.options.TimeoutMS, job.options.Argument, false,
 		func(vm *goja.Runtime, ctx context.Context) {
-			// Capture the native serializer before script globals can replace it.
-			stringify, _ = goja.AssertFunction(vm.Get("JSON").ToObject(vm).Get("stringify"))
-			if job.panelName != "" {
-				trigger := "button"
-				if job.panelAuto {
-					trigger = "auto-interval"
-				}
-				_ = vm.Set("$trigger", trigger)
-				_ = vm.Set("$input", map[string]any{"purpose": "panel", "position": "policy-selection", "panelName": job.panelName})
-			} else if manual {
-				_ = vm.Set("$trigger", "editor")
-			}
 			if job.key.kind == "cron" {
 				_ = vm.Set("$cronexp", job.cron)
 			} else if job.key.kind == "event" {
 				name := job.event
-				if manual {
-					name = "manually"
-				}
 				eventData := map[string]any{}
-				if environment.network != nil && (job.event == ScriptEventNetworkChanged || manual) {
+				if environment.network != nil && job.event == ScriptEventNetworkChanged {
 					eventData = scriptNetworkObject(environment.network())
 				}
 				_ = vm.Set("$event", map[string]any{"name": name, "data": eventData})
@@ -264,26 +201,7 @@ func runTaskScript(parent context.Context, job compiledTask, bodyLimit int64, en
 			}
 			installScriptStorage(vm, ctx, environment.storage, job.options.StorageNamespace, job.label, key)
 		}, func(_ *goja.Runtime, value goja.Value) error {
-			if !manual {
-				return nil
-			}
-			if missingScriptValue(value) {
-				output.Result = "null"
-				return nil
-			}
-			encoded, err := stringify(goja.Undefined(), value)
-			if err != nil {
-				return fmt.Errorf("$done result must be JSON serializable: %w", err)
-			}
-			if missingScriptValue(encoded) || !json.Valid([]byte(encoded.String())) {
-				return errors.New("$done result must be JSON serializable")
-			}
-			output.Result = encoded.String()
 			return nil
-		}, scriptRunInfo{name: job.options.Name, network: environment.network, note: func(line string) {
-			if manual {
-				output.Logs = append(output.Logs, line)
-			}
-		}})
+		}, scriptRunInfo{name: job.options.Name, network: environment.network})
 	return output, err
 }

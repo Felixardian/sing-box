@@ -46,7 +46,7 @@ func http3TestHello(t *testing.T, name string, protocols []string) []byte {
 }
 
 func TestHTTP3ReadOnlySelectionUsesActualHelloAndScope(t *testing.T) {
-	e, _, _ := mitmEngine(t, Config{})
+	e, _ := mitmEngine(t)
 	e.mitm = mitmConfig(t, `{"enabled":true,"h3":true,"hosts":["origin.test","198.51.100.9"],"ports":[443],"packages":["com.test"]}`)
 	largeProtocols := make([]string, 96, 97)
 	for index := range largeProtocols {

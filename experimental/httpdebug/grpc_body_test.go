@@ -74,7 +74,7 @@ func TestUnaryGRPCHTTP2RewritingPreservesTrailers(t *testing.T) {
 	origin.EnableHTTP2 = true
 	origin.StartTLS()
 	defer origin.Close()
-	e, saved, ca := mitmEngine(t, Config{})
+	e, ca := mitmEngine(t)
 	e.mitm.H2 = true
 	defer e.Close()
 	requestProgram := grpcTestProgram(t, "request", grpcTestScript("request"), 1024)
@@ -96,10 +96,6 @@ func TestUnaryGRPCHTTP2RewritingPreservesTrailers(t *testing.T) {
 	if err != nil || !bytes.Equal(actual, want) || response.ProtoMajor != 2 || response.Trailer.Get("Grpc-Status") != "7" ||
 		response.Trailer.Get("Grpc-Message") != "kept%20status" || response.Trailer.Get("Grpc-Status-Details-Bin") != "CAc=" || response.Trailer.Get("X-Response-End") != "kept" {
 		t.Fatalf("gRPC response or trailers: %v %v %v", actual, response.Trailer, err)
-	}
-	detail, err := saved.detailWithBodies(waitComplete(t, saved, 1)[0].ID)
-	if err != nil || !bytes.Equal(detail.RequestBody, want) || !bytes.Equal(detail.ResponseBody, want) || len(detail.Response.Trailers) != 4 {
-		t.Fatal("capture lost rewritten frames or RPC trailers", err)
 	}
 }
 
